@@ -22,8 +22,10 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'operator'))
 from gridcad_operator import operator as op
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 PROFILE = 'rectangular-2170-mesh-review-v1'
+PROFILE_2190 = 'rectangular-2190-identity-mesh-review-v1'
+NO_LABELS = '__gridcad_no_labels__'
 TOLERANCE = 0.0001  # mm, fixed; never enlarged to make an input fit.
 MAX_PROJECT_BYTES = 2 * 1024**3
 MAX_UNIQUE_TRIANGLES = 8_000_000
@@ -55,13 +57,24 @@ def read_workbook(path):
     return result
 
 
-def read_rectangle(book, sheet, selected_range, *, cache_confirmed=False, cache_policy="reject"):
+class RoundingAvailable(op.ValidationError):
+    def __init__(self, count, max_delta, worst_cell):
+        self.count, self.max_delta, self.worst_cell = count, max_delta, worst_cell
+        super().__init__(f'{count} recipes need explicitly approved rounding; the maximum change is {max_delta} percentage points.')
+
+
+def read_rectangle(book, sheet, selected_range, *, cache_confirmed=False, cache_policy="reject", numeric_policy="exact", offer_rounding=False, numeric_max_error=None):
     if cache_policy not in ("reject", "saved"):
         op.fail("Unknown saved-formula result policy.")
+    if numeric_policy == op.ROUNDING_POLICY:
+        op.approved_max_error(numeric_max_error)
+    elif numeric_max_error is not None:
+        op.fail("Maximum channel error requires explicit adjustment policy.")
     lo, hi = op.rectangle(selected_range.upper())
     if sheet not in book:
         op.fail('Choose an existing worksheet.')
     cells = []
+    adjustments = []
     provider = None
     for row in range(lo[0], hi[0] + 1):
         for col in range(lo[1], hi[1] + 1):
@@ -72,14 +85,19 @@ def read_rectangle(book, sheet, selected_range, *, cache_confirmed=False, cache_
             if value['formula'] and not cache_confirmed and cache_policy != 'saved':
                 op.fail(sheet + '!' + addr + ': formula uses a saved result. Recalculate in Excel, save, and confirm the cache, or use values only.')
             try:
-                recipe = op.recipe(value['value'])
                 if provider is None:
                     provider = op.EcoFlexMaterialProvider()
-                provider.sample(recipe)  # Keep per-cell precision and source-integrity checks.
+                recipe, adjustment = op.checked_recipe(value['value'], op.ROUNDING_POLICY if offer_rounding and numeric_policy == 'exact' else numeric_policy, provider, numeric_max_error)
+                if adjustment:
+                    adjustments.append({'cell':addr, **adjustment})
             except op.ValidationError as exc:
                 op.fail(sheet + '!' + addr + ': ' + str(exc) + ' Put one sample recipe in each cell: C / M / Y / K / W / T percentages, for example 20 / 0 / 0 / 0 / 30 / 50.')
             cells.append({'cell': addr, 'row': row - lo[0], 'column': col - lo[1],
-                          'percentages': [recipe['channels'][c] for c in op.CHANNELS]})
+                          'percentages': [recipe['channels'][c] for c in op.CHANNELS],
+                          **({'numeric_adjustment':adjustment} if adjustment else {})})
+    if adjustments and numeric_policy == 'exact':
+        worst = max(adjustments, key=lambda x:op.D(x['max_channel_delta']))
+        raise RoundingAvailable(len(adjustments), op.D(worst['max_channel_delta']), worst)
     return cells, (hi[0] - lo[0] + 1, hi[1] - lo[1] + 1)
 
 
@@ -88,7 +106,7 @@ def suggest_range(cells):
     recipes = set()
     for addr, value in cells.items():
         try:
-            op.recipe(value['value'])
+            op.checked_recipe(value['value'], op.ROUNDING_POLICY)
             recipes.add(op.cell_position(addr))
         except (op.ValidationError, TypeError):
             pass
@@ -253,7 +271,8 @@ def _load_project_snapshot(path):
         op.fail('Supported projects contain 1–10,000 bodies.')
     # Preserve every original gate. Common compose storage is admitted only by
     # the reviewed material writer; it is never composed into displayed geometry.
-    op.placement(document, nodes, bodies, op.REVIEWED_ID_PROFILE)
+    placement_profile = op.reviewed_id_profile(document)
+    op.placement(document, nodes, bodies, placement_profile)
     groups = {}
     for oid in sorted(leaves):
         groups.setdefault(nodes[oid].get('name', ''), []).append(oid)
@@ -319,9 +338,15 @@ def _load_project_snapshot(path):
                             'center': [(bounds[0][k] + bounds[1][k]) / 2 for k in range(3)],
                             'mesh_sha256': mesh['sha256'],
                             'top': top}
+    # Flat, individually named tiles have no repeated-name sample group.
+    # Discover a lattice only when all leaves independently pass the same
+    # footprint checks; expose explicit corner crops, never infer a border.
+    if placement_profile == op.REVIEWED_ID_PROFILE_2190 and len(groups) == len(leaves):
+        _add_flat_grid_choices(groups, containers, records, bodies)
     return {'path': str(path), 'sha256': op.digest(path), 'document': document,
             'nodes': nodes, 'leaves': leaves, 'bodies': bodies, 'groups': groups,
-            'containers': containers, 'records': records, 'profile': PROFILE,
+            'containers': containers, 'records': records,
+            'profile': PROFILE_2190 if placement_profile == op.REVIEWED_ID_PROFILE_2190 else PROFILE,
             'preview_resources': {'unique_triangles': total_triangles,
                                   'instance_triangles': instance_triangles,
                                   'shared_top_bytes': sum(len(mesh['top']) * mesh['top'].itemsize for mesh in cache.values()),
@@ -434,6 +459,36 @@ def _shape_grid(records, bodies):
             raise geometry_error
 
 
+def _add_flat_grid_choices(groups, containers, records, bodies):
+    try:
+        axes, ranks, basis = _shape_grid(list(records.values()), bodies)
+    except op.ValidationError:
+        return
+    # Do not infer groups via anchors: this option is for independently
+    # established complete footprint-centre grids of uniquely named bodies.
+    if basis != 'mesh-footprint-centers':
+        return
+    width, height = map(len, axes)
+    if min(width, height) < 2:
+        return
+    def add(name, ids):
+        if name in groups:
+            return
+        groups[name] = sorted(ids)
+    add(f'Geometry grid: full ({height} x {width})', ranks)
+    if min(width, height) >= 3:
+        for top in (True, False):
+            for left in (True, False):
+                name = (f"Geometry grid: exclude {'top' if top else 'bottom'} row + "
+                        f"{'left' if left else 'right'} column ({height-1} x {width-1})")
+                excluded_x = 0 if left else width - 1
+                excluded_y = height - 1 if top else 0
+                add(name, [oid for oid, (x, y) in ranks.items()
+                           if x != excluded_x and y != excluded_y])
+    if NO_LABELS not in containers and NO_LABELS not in records:
+        containers[NO_LABELS] = {'name': 'No labels — preserve every unselected body', 'leaves': set()}
+
+
 def reference_material_info(project, reference):
     """Read-only, validated description for a visible reference-object selector."""
     material = op.native_reference_material(project['nodes'], project['bodies'], project['leaves'], reference)
@@ -444,10 +499,10 @@ def reference_material_info(project, reference):
 
 def propose(project, workbook_path, book, sheet, selected_range, sample_name,
             label_container, orientation, *, transpose=False, cache_confirmed=False,
-            label_mode="black", label_reference=None, confirm_label_replacement=False, cache_policy="reject"):
+            label_mode="black", label_reference=None, confirm_label_replacement=False, cache_policy="reject", numeric_policy="exact", offer_rounding=False, numeric_max_error=None):
     if orientation not in ORIENTATIONS:
         op.fail('Choose how worksheet rows and columns run across the geometry preview.')
-    cells, shape = read_rectangle(book, sheet, selected_range, cache_confirmed=cache_confirmed, cache_policy=cache_policy)
+    cells, shape = read_rectangle(book, sheet, selected_range, cache_confirmed=cache_confirmed, cache_policy=cache_policy, numeric_policy=numeric_policy, offer_rounding=offer_rounding, numeric_max_error=numeric_max_error)
     samples = project['groups'].get(sample_name, [])
     if len(samples) != len(cells):
         op.fail(f'{sheet}!{selected_range}: {len(cells)} cells selected, but sample group {sample_name!r} has {len(samples)} sample bodies. Select {len(samples)} recipe cells or choose a matching sample group.')
@@ -458,13 +513,17 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
         op.fail('Sample and label selections overlap. Choose the label-only container.')
     records = [project['records'][oid] for oid in samples]
     axes, grid_ranks, grid_basis = _shape_grid(records, project['bodies'])
-    # Independently stored occurrence positions corroborate relative geometry:
-    # observed profile quarter-turn maps occurrence +Y to tray +X and +X to -Y.
+    # Independently stored occurrence positions corroborate relative placement
+    # in the exact admitted storage profile; embedded geometry supplies centres.
+    placement_profile = op.reviewed_id_profile(project['document'])
     first = samples[0]
     n0 = project['nodes'][first]['transform']; b0 = project['bodies'][first]['transform']
     for oid in samples:
         n = project['nodes'][oid]['transform']; b = project['bodies'][oid]['transform']
-        if abs(float(n[7]-n0[7]) - float(b[3]-b0[3])*1000) > TOLERANCE or abs(float(n[3]-n0[3]) + float(b[7]-b0[7])*1000) > TOLERANCE:
+        dx, dy = float(n[3]-n0[3]), float(n[7]-n0[7])
+        if placement_profile != op.REVIEWED_ID_PROFILE_2190:
+            dx, dy = dy, -dx
+        if abs(dx - float(b[3]-b0[3])*1000) > TOLERANCE or abs(dy - float(b[7]-b0[7])*1000) > TOLERANCE:
             op.fail('Occurrence positions do not corroborate the observed tray/mesh lattice convention.')
     ra, rd, ca, cd = ORIENTATIONS[orientation]
     h, w = shape[::-1] if transpose else shape
@@ -480,8 +539,8 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
         positions[row, col] = r['id']
     nodes, bodies = project['nodes'], project['bodies']
     plan = {'plan_version': 1, 'archive_sha256': project['sha256'],
-            'workbook_sha256': op.digest(workbook_path), 'source_version': copy.deepcopy(op.SOURCE_VERSION),
-            'placement_profile': op.REVIEWED_ID_PROFILE, 'material_profile': op.MATERIAL_PROFILE,
+            'workbook_sha256': op.digest(workbook_path), 'source_version': copy.deepcopy(project['document']['version']),
+            'placement_profile': placement_profile, 'material_profile': op.MATERIAL_PROFILE,
             'allow_unverified_material_profile': True,
             'review': {'geometry_and_labels_confirmed': False, 'evidence': ''},
             'sheet': sheet, 'range': selected_range.upper(),
@@ -489,6 +548,9 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
             'expected_counts': {'samples': len(samples), 'labels': len(labels)},
             'samples': [], 'labels': [],
             'preserve_occurrence_ids': sorted(project['leaves'] - set(samples) - labels)}
+    if numeric_policy != 'exact':
+        plan['numeric_policy'] = numeric_policy
+        plan['numeric_max_error'] = numeric_max_error
     mapping = []
     for cell in cells:
         rc = (cell['column'], cell['row']) if transpose else (cell['row'], cell['column'])
@@ -528,7 +590,7 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
         plan['labels'].append(entry)
     label_info['conflict_count'] = len(label_info['conflicts'])
     return {'plan': plan, 'mapping': mapping, 'orientation': orientation, 'transpose': transpose,
-            'profile': PROFILE, 'shape': shape, 'grid_basis': grid_basis, 'label_ids': sorted(labels),
+            'profile': project['profile'], 'shape': shape, 'grid_basis': grid_basis, 'label_ids': sorted(labels),
             'preserved_count': len(plan['preserve_occurrence_ids']), 'label_material': label_info}
 
 
@@ -537,7 +599,7 @@ def confirm(proposal, evidence):
         op.fail('Record the corner/interior label checks used to confirm this mapping.')
     plan = copy.deepcopy(proposal['plan'])
     plan['review'] = {'geometry_and_labels_confirmed': True,
-        'evidence': (f"{PROFILE}; mesh-derived relative XY, occurrence corroboration; "
+        'evidence': (f"{proposal['profile']}; mesh-derived relative XY, occurrence corroboration; "
                      f"orientation={proposal['orientation']}; transpose={proposal['transpose']}; grid_basis={proposal.get('grid_basis','mesh-footprint-centers')}. "
                      'Expected percentages are worksheet-derived requests, not OCR or independent label transcription. '
                      'Preview may sample top-surface triangles; it is not proof of label correspondence. User confirms physical labels/corners from sufficient geometry or source/native inspection: ' + evidence.strip())}
@@ -560,7 +622,7 @@ def candidate_plan(proposal):
     plan['review'] = {
         'mode': 'desktop_unverified_candidate',
         'geometry_and_labels_confirmed': False,
-        'evidence': (f"{PROFILE}; worksheet-derived mapping; "
+        'evidence': (f"{proposal['profile']}; worksheet-derived mapping; "
                      f"orientation={proposal['orientation']}; transpose={proposal['transpose']}. "
                      'Physical label correspondence has not been independently verified. '
                      'Save requested for a separate candidate; native validation remains required.'),
@@ -574,7 +636,7 @@ def save_candidate(project_path, workbook_path, proposal, output_directory):
 
 
 def save_print(project_path, workbook_path, proposal, output_path, include_report=False):
-    """Publish one named PRINT, optionally its report, after full writer checks.
+    """Publish one named PRINT and its mandatory adjustment audit or optional report.
 
     The advanced evidence bundle is kept private in a temporary directory. No
     existing destination is replaced, including files created during validation.
@@ -599,6 +661,8 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
             current = None
         if current is None or (current.st_dev, current.st_ino) != (parent_identity.st_dev, parent_identity.st_ino):
             op.fail('The destination folder changed during saving. Choose the folder again and use another name.')
+    required_report = proposal['plan'].get('numeric_policy') == op.ROUNDING_POLICY
+    include_report = include_report or required_report
     report = output.with_name(output.stem + '.gridcad-report.json')
     destinations = [output] + ([report] if include_report else [])
     for target in destinations:
@@ -609,6 +673,8 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
         audit = save_candidate(project_path, workbook_path, proposal, stage / 'validated')
         check_folder()
         audit = dict(audit, output_path=str(output))
+        if audit.get('numeric_adjusted_count') and not required_report:
+            op.fail('Adjusted recipes require an explicitly approved numeric policy and saved audit.')
         if include_report:
             audit['report_path'] = str(report)
         candidate = stage / 'validated' / 'candidate_UNVERIFIED.PRINT'
@@ -621,14 +687,27 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
                 handle.write('\n'); handle.flush(); os.fsync(handle.fileno())
         check_folder()
         identity = candidate.stat()
-        os.link(candidate, output)
+        if required_report:
+            try:
+                os.link(staged_report, report)
+            except OSError as exc:
+                raise op.ValidationError('The required recipe adjustment audit could not be saved. No PRINT was published; choose a writable folder and new filename.') from exc
+            check_folder()
+            if report.is_symlink() or op.digest(report) != op.digest(staged_report):
+                op.fail('The required recipe adjustment audit changed before saving. No PRINT was published.')
+        try:
+            os.link(candidate, output)
+        except OSError as exc:
+            if required_report:
+                raise op.ValidationError('The adjustment audit was saved but the PRINT could not be published. Choose a new filename; the audit remains unchanged.') from exc
+            raise
         check_folder()
         current = output.lstat()
         if ((current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino)
                 or not stat.S_ISREG(current.st_mode)
                 or op.digest(output) != audit['output_sha256']):
             op.fail('The saved result did not pass its final preservation check. Do not use this file; choose another name in a private local folder.')
-        if include_report:
+        if include_report and not required_report:
             try:
                 os.link(staged_report, report)
                 check_folder()
@@ -639,3 +718,4 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
                 audit.pop('report_path', None)
                 audit['report_warning'] = 'The PRINT was saved, but its optional report could not be saved. No existing file was replaced.'
     return audit
+

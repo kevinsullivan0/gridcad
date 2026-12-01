@@ -136,6 +136,39 @@ class RecoveryAcceptance(unittest.TestCase):
         self.app.controls['preview'].invoke()
         self.settle()
 
+    def test_bounded_rounding_requires_explicit_user_consent(self):
+        self.configured()
+        # A synthetic decimal residual is small enough to offer bounded rounding.
+        original = '30/30/30/0/0/9.9'
+        # Use an actual separately generated workbook, not edited in-memory state.
+        from tools.make_desktop_examples import make_workbook
+        from desktop_core import address
+        recipes = {address(r+4,c+4): '30/30/30/0/0/10'
+                   for r in range(4) for c in range(6)}
+        recipes['D4'] = original
+        near = Path(self.tmp.name) / 'near.xlsx'
+        make_workbook(near, recipes, 4, 6)
+        self.app.load_workbook(near)
+        self.settle()
+        self.range('D4:I7')
+        self.show_preview()
+        with mock.patch.object(gui.messagebox, 'askyesno', return_value=False) as prompt:
+            self.match()
+        prompt.assert_called_once()
+        self.assertIn('round', prompt.call_args.args[1].lower())
+        self.assertIsNone(self.app.proposal)
+        self.assertEqual(str(self.app.controls['save']['state']), 'disabled')
+        with mock.patch.object(gui.messagebox, 'askyesno', return_value=True) as prompt:
+            self.match()
+            self.settle()
+        prompt.assert_called_once()
+        self.assertIsNotNone(self.app.proposal)
+        self.assertEqual(self.app.proposal['plan']['numeric_policy'], gui.core.op.ROUNDING_POLICY)
+        self.assertEqual(self.app.proposal['plan']['numeric_max_error'], '0.1')
+        self.assertEqual(sum('numeric_adjustment' in row for row in self.app.proposal['mapping']), 1)
+        self.assertEqual(self.app.book['Recipes']['D4']['value'], original)
+        self.assertNotEqual(str(self.app.controls['save']['state']), 'disabled')
+
     def test_no_recalculation_checkbox(self):
         checks = [widget_text(w).lower() for w in descendants(self.root)
                   if isinstance(w, (ttk.Checkbutton, tk.Checkbutton))]
@@ -294,3 +327,4 @@ class RecoveryAcceptance(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)
+

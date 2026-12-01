@@ -207,7 +207,7 @@ def help_lines(text):
 
 
 PROMPT = '''Use the installed GridCAD source folder (beside GridCAD.exe), or the exact release source:
-https://github.com/kevinsullivan0/gridcad/tree/v1.0.2
+https://github.com/kevinsullivan0/gridcad/tree/v1.0.3
 Do not assume the repository default branch matches this installed release.
 Read AGENTS.md, docs/DESKTOP_API.md, docs/RECTANGULAR_SCHEMA.md, and operator/README.md first.
 Use the portable deterministic core. Keep my original files untouched and all private
@@ -688,7 +688,7 @@ class App:
         panel=tk.Toplevel(self.root);self.diagnostics_panel=panel
         panel.title('GridCAD diagnostics');panel.geometry('600x280');panel.transient(self.root)
         frame=ttk.Frame(panel,padding=16);frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text='A conversion report records file checks, material changes and remaining limits. It is useful for troubleshooting, not required for normal use. It stays on this computer unless you share it.',wraplength=550).pack(anchor='w',pady=(0,12))
+        ttk.Label(frame,text='A conversion report records file checks, material changes and remaining limits. It is optional for exact recipes and always saved when rounding is approved. It stays on this computer unless you share it.',wraplength=550).pack(anchor='w',pady=(0,12))
         self.remember('include_report',ttk.Checkbutton(frame,text='Save a conversion report beside my PRINT files',variable=self.include_report)).pack(anchor='w')
         ttk.Label(frame,text='Normal saves create only the named PRINT file. Existing files are never overwritten.',wraplength=550).pack(anchor='w',pady=(12,0))
         self.button(frame,'Close',panel.destroy,'diagnostics_settings_close').pack(side='bottom',anchor='e')
@@ -1076,7 +1076,7 @@ class App:
             return book,suggestions
         def done(result):
             book,suggestions=result
-            self.book=book;self.sheet_suggestions=suggestions
+            self._numeric_approval=None;self.book=book;self.sheet_suggestions=suggestions
             self.workbook_path=Path(path);self.book_label.configure(text=Path(path).name)
             self.controls['sheet']['values']=list(book);self.sheet.set(next(iter(book)))
             self.change_sheet();self.notebook.select(self.worktab)
@@ -1277,28 +1277,52 @@ class App:
         self.refresh_feedback()
         return 'break'
 
+    def numeric_approval_key(self):
+        return (id(self.book), str(self.workbook_path), self.sheet.get(), self.cell_range.get().upper())
+
+    def numeric_policy(self):
+        return core.op.ROUNDING_POLICY if self.numeric_max_error() is not None else 'exact'
+
+    def numeric_max_error(self):
+        approved = getattr(self, '_numeric_approval', None)
+        return approved[1] if approved and approved[0] == self.numeric_approval_key() else None
+
+    def offer_recipe_rounding(self, exc, retry):
+        if not isinstance(exc, core.RoundingAvailable):
+            return False
+        if messagebox.askyesno('GridCAD — recipe adjustment available',
+            f"Exact validation failed for {exc.count} recipes. GridCAD can round and balance them to exactly 100%, with a maximum channel change of {exc.max_delta} percentage points. Zero channels are preserved, and the final total will be exactly 100%. The original workbook stays unchanged; a required report beside the PRINT records every adjustment.\n\nLargest change: {exc.worst_cell['cell']}\nOriginal: {exc.worst_cell['original']}\nProposed: {exc.worst_cell['adjusted']}\n\nApprove this maximum error and proceed with the proposed adjustments?",
+            parent=self.root):
+            self._numeric_approval = (self.numeric_approval_key(), str(exc.max_delta))
+            self.root.after_idle(retry)
+        else:
+            self.status.set('Rounding not approved. Exact validation remains required.')
+        return True
+
     def check_recipes(self):
         if self.future:return False
         try:
             if not self.book:core.op.fail('Open an Excel workbook first.')
             # Tk variables must only be read here, never inside the worker.
             book=self.book;sheet=self.sheet.get();selected=self.cell_range.get()
-            cache_policy='saved';revision=self.revision
+            cache_policy='saved';revision=self.revision;numeric_policy=self.numeric_policy();numeric_max_error=self.numeric_max_error()
             self.operation_context={'workbook':str(self.workbook_path),'sheet':sheet,'range':selected}
         except Exception as exc:
             self.show_error(exc);return False
         def work():
-            cells,shape=core.read_rectangle(book,sheet,selected,cache_policy=cache_policy)
-            return len(cells),shape
+            cells,shape=core.read_rectangle(book,sheet,selected,cache_policy=cache_policy,numeric_policy=numeric_policy,offer_rounding=True,numeric_max_error=numeric_max_error)
+            return len(cells),shape,sum('numeric_adjustment' in c for c in cells)
         def done(result):
             if (self.book is not book or self.revision!=revision
                     or self.sheet.get()!=sheet or self.cell_range.get()!=selected):
                 self.status.set('Worksheet inputs changed during checking. Check recipes again.');return
-            count,shape=result
-            self.status.set(f'{count} recipes valid: {shape[0]} rows × {shape[1]} columns. Every channel and total checked exactly.')
+            count,shape,adjusted=result
+            self.operation_errors={};self.refresh_feedback()
+            self.status.set(f'{count} recipes valid: {shape[0]} rows × {shape[1]} columns. '+(f'{adjusted} recipes use approved recipe adjustments; final totals checked exactly.' if adjusted else 'Every channel and total checked exactly.'))
         def failed(exc):
             if self.book is not book or revision!=self.revision or self.sheet.get()!=sheet or self.cell_range.get()!=selected:
                 return False
+            if self.offer_recipe_rounding(exc,self.check_recipes):return False
             self.operation_errors={'range':str(exc)};self.refresh_feedback(activate=True,focus=True)
         return self.run('Checking exact recipe percentages and material limits…',work,done,on_error=failed)
 
@@ -1308,7 +1332,7 @@ class App:
         try:
             if not self.book or not self.project:core.op.fail('Open both the workbook and the project first.')
             args=(self.project,self.workbook_path,self.book,self.sheet.get(),self.cell_range.get(),self.sample.get(),self.container_ids.get(self.labels.get()),self.orientation.get())
-            kwargs={'transpose':self.transpose.get(),'cache_policy':'saved',
+            kwargs={'transpose':self.transpose.get(),'cache_policy':'saved','numeric_policy':self.numeric_policy(),'numeric_max_error':self.numeric_max_error(),'offer_rounding':True,
                     'label_mode':'black' if self.label_mode.get()=='Direct black' else 'reference',
                     'label_reference':self.reference_ids.get(self.label_reference.get()),
                     'confirm_label_replacement':self.replace_labels.get()}
@@ -1324,6 +1348,8 @@ class App:
             pending=conflicts and not material.get('replacement_confirmed')
             p=proposal['plan'];changes=sum(x['action']!='preserve_exact_mixer' for x in p['samples'])+sum(x['action']!='preserve_native_black' for x in p['labels'])
             self.summary.set(f"{len(p['samples'])} mapped samples • {len(p['labels'])} labels • {proposal['preserved_count']} unrelated bodies preserved • {changes} material changes. Check four corners and interior recipes; heed the preview detail notice.")
+            adjusted=sum('numeric_adjustment' in row for row in proposal['mapping'])
+            if adjusted:self.summary.set(self.summary.get()+f' {adjusted} recipes use approved recipe adjustments.')
             for row in proposal['mapping']:
                 self.mapping_tree.insert('', 'end', iid=row['id'], values=(row['cell'],*row['percentages'],self.recipe_action_text(row['action']),row['id']))
             if conflicts:
@@ -1346,6 +1372,7 @@ class App:
             return proposal
         def failed(exc):
             if revision!=self.revision:return False
+            if self.offer_recipe_rounding(exc,self.preview):return False
             message=str(exc)
             key='labels' if 'label' in message.lower() and 'recipe' not in message.lower() else 'range'
             self.operation_errors={key:message};self.refresh_feedback(activate=True,focus=True)
@@ -1555,6 +1582,7 @@ class App:
             self.last_output_directory=Path(out).parent
             self.status.set(f"Saved {audit['changed_count']} material changes. Original geometry and files were preserved. Result: {out}")
             notice=f"{out}\n\nThe saved recipes and original geometry passed the file checks. Open and check the result in GrabCAD before printing."
+            if audit.get('numeric_adjusted_count'):notice+=f"\n\nRecipe adjustment audit: {audit['report_path']}"
             if audit.get('report_warning'):notice+='\n\n'+audit['report_warning']
             self.root.after_idle(lambda:messagebox.showinfo('GridCAD — separate result saved',notice,parent=self.root))
         self.run('Saving a separate result and checking the output…',lambda:core.save_print(project_path,workbook_path,proposal,out,include_report=include_report),done)
@@ -1697,3 +1725,4 @@ def main():
 
 
 if __name__=='__main__':main()
+

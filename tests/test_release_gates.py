@@ -24,7 +24,7 @@ class ReleaseGatesTests(unittest.TestCase):
     def test_native_dialog_entry_pastes_complete_path(self):
         source=(ROOT/'tools/windows_gui_acceptance.py').read_text()
         start=source.index('    def dialog_path(path):')
-        end=source.index('    def dismiss():',start)
+        end=source.index('    def dialog_folder():',start)
         block=source[start:end]
         self.assertIn('SetClipboardText',block)
         self.assertIn("'^v'",block)
@@ -33,7 +33,7 @@ class ReleaseGatesTests(unittest.TestCase):
     def test_native_paste_uses_virtual_keys_and_reads_back_before_enter(self):
         source=(ROOT/'tools/windows_gui_acceptance.py').read_text()
         start=source.index('    def dialog_path(path):')
-        end=source.index('    def dismiss():',start)
+        end=source.index('    def dialog_folder():',start)
         block=source[start:end]
         self.assertTrue("keyboard.send_keys('^v',vk_packet=False)" in block,'Ctrl+V must use virtual keys, not Unicode packets')
         self.assertTrue('edit.get_value()' in block,'Read the actual native filename field before accepting the dialog')

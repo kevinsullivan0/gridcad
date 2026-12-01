@@ -9,12 +9,12 @@ import tempfile
 import zipfile
 
 REPOSITORY='kevinsullivan0/gridcad'
-TAG='v1.0.2'
+TAG='v1.0.3'
 BRANCH='main'
 REQUIRED_ASSETS={
-    'GridCAD-Windows-x64-v1.0.2.zip',
-    'GridCAD-Source-Windows-v1.0.2.zip',
-    'GridCAD-portable-core-v1.0.2.zip',
+    'GridCAD-Windows-x64-v1.0.3.zip',
+    'GridCAD-Source-Windows-v1.0.3.zip',
+    'GridCAD-portable-core-v1.0.3.zip',
     'GridCAD-Windows-GUI-evidence.zip',
     'GridCAD-launcher-evidence.zip',
     'GridCAD-distribution-evidence.zip',
@@ -29,7 +29,7 @@ def validate_release(record,run,folder):
     """Validate a frozen release record without network or publication."""
     folder=Path(folder)
     if record.get('tag')!=TAG or record.get('verification_passed') is not True:
-        raise ValueError('This publication path requires a verified GridCAD 1.0.2 record.')
+        raise ValueError('This publication path requires a verified GridCAD 1.0.3 record.')
     if (run.get('id')!=record.get('run_id')
             or run.get('path')!='.github/workflows/windows-desktop.yml'
             or run.get('status')!='completed' or run.get('conclusion')!='success'
@@ -38,7 +38,7 @@ def validate_release(record,run,folder):
         raise ValueError('The exact source revision must have a passing Windows run.')
     assets=record.get('assets',{})
     if set(assets)!=REQUIRED_ASSETS:
-        raise ValueError('Release assets must be the complete, explicit 1.0.2 set.')
+        raise ValueError('Release assets must be the complete, explicit 1.0.3 set.')
     for name,digest in assets.items():
         if Path(name).name!=name or not re.fullmatch(r'[0-9a-f]{64}',digest):
             raise ValueError('Invalid asset filename or SHA256.')
@@ -55,7 +55,7 @@ def validate_release(record,run,folder):
                     or any(json.loads(archive.read(member)).get('status')!='passed' for member in members)):
                 raise ValueError('Missing or failed Windows acceptance: '+name)
             if expected is not None:
-                combined=assets['GridCAD-Windows-x64-v1.0.2.zip']
+                combined=assets['GridCAD-Windows-x64-v1.0.3.zip']
                 if any(json.loads(archive.read(member)).get('artifact_sha256')!=combined for member in members):
                     raise ValueError('Windows distribution evidence belongs to another ZIP.')
 
@@ -96,7 +96,7 @@ def main():
         notes+=f'\nSource commit: `{record["source_sha"]}`. Verified Windows run: https://github.com/{repo}/actions/runs/{record["run_id"]}.\n'
         notes_path=folder/'release-notes.txt';notes_path.write_text(notes,encoding='utf-8')
         gh('release','create',TAG,'--repo',repo,'--target',record['source_sha'],
-           '--title','GridCAD 1.0.2 — clearer conversion and error recovery',
+           '--title','GridCAD 1.0.3 — flat grids and user-approved recipe adjustments',
            '--notes-file',str(notes_path),
            *[str(folder/name) for name in sorted(record['assets'])],str(folder/'SHA256SUMS.txt'))
 

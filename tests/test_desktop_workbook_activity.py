@@ -25,32 +25,32 @@ class WorkbookActivityTests(unittest.TestCase):
         app.controls={'sheet':{}}
         app.sheet_grid=Mock();app.page_info=Mock();app.book_label=Mock()
         app.notebook=Mock();app.worktab=object();app.root=Mock()
-        app.invalidate=Mock();app.render_sheet=Mock();app.report_stage=Mock();app.show_error=Mock()
+        app.refresh_feedback=Mock();app.invalidate=Mock();app.render_sheet=Mock();app.report_stage=Mock();app.show_error=Mock()
         self.jobs=[]
         def run(description,work,done,on_error=None):
             self.jobs.append((work,done,on_error));return True
         app.run=run
 
     def test_recipe_work_is_deferred_and_never_reads_tk_variables(self):
-        with patch('gridcad_desktop.core.read_rectangle',return_value=([1,2],(1,2))) as read:
+        with patch('gridcad_desktop.core.read_rectangle',return_value=([{'cell':'A1'},{'cell':'B1'}],(1,2))) as read:
             self.assertTrue(self.app.check_recipes());read.assert_not_called()
             work,done,_=self.jobs.pop()
             # Capture is already complete: background work cannot access Tk.
             for variable in (self.app.sheet,self.app.cell_range,self.app.cache):
                 variable.get=Mock(side_effect=AssertionError('worker touched Tk'))
             result=work()
-            self.assertEqual(result,(2,(1,2)))
-            read.assert_called_once_with(self.app.book,'Sheet','A1:B2',cache_policy='saved')
+            self.assertEqual(result,(2,(1,2),0))
+            read.assert_called_once_with(self.app.book,'Sheet','A1:B2',cache_policy='saved',numeric_policy='exact',offer_rounding=True,numeric_max_error=None)
 
     def test_recipe_result_rejects_changed_inputs(self):
         self.app.check_recipes();_,done,_=self.jobs.pop()
         self.app.revision+=1
-        done((4,(2,2)))
+        done((4,(2,2),0))
         self.assertIn('changed',self.app.status.get())
         self.assertNotIn('recipes valid',self.app.status.get())
 
     def test_recipe_success_reports_exact_count(self):
-        self.app.check_recipes();_,done,_=self.jobs.pop();done((4,(2,2)))
+        self.app.check_recipes();_,done,_=self.jobs.pop();done((4,(2,2),0))
         self.assertIn('4 recipes valid',self.app.status.get())
 
     def test_busy_rejections_preserve_existing_state(self):

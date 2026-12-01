@@ -9,7 +9,7 @@ Required top-level keys:
 | `plan_version` | Integer `1`. Unknown keys/versions are refused. |
 | `archive_sha256`, `workbook_sha256` | Exact original bytes bound to this review. |
 | `source_version` | Complete exact version object returned by inspection. The CLI also checks its narrow supported constant. |
-| `placement_profile` | Either `conservative-2170-cm-quarterturn-identity-compose-v2` for the restricted lattice path, or `reviewed-ids-2170-material-only-translation-compose-v1` for externally reviewed exact IDs with uninterpreted preserved compose storage. Neither establishes universal native compatibility. |
+| `placement_profile` | Either `conservative-2170-cm-quarterturn-identity-compose-v2` for the restricted lattice path, or `reviewed-ids-2170-material-only-translation-compose-v1` for externally reviewed exact IDs with uninterpreted preserved compose storage, or `reviewed-ids-2190-cm-identity-material-only-translation-compose-v1` for the explicitly admitted newer identity-linear source. Neither establishes universal native compatibility. |
 | `material_profile` | `gridcad.ecoflex.5.119.0.v1`. This newer serializer is explicitly unverified against the older source version. |
 | `allow_unverified_material_profile` | Boolean `true`, only after recording that limitation. |
 | `review` | `geometry_and_labels_confirmed: true` and nonempty `evidence` describing actual independent glyph/geometry review and expected values. Reviewed-ID mode additionally requires `mapping_sha256` as defined below. Neither a flag nor a hash substitutes for doing the review. |
@@ -51,3 +51,14 @@ The desktop/CLI may now produce two additional label actions:
 Both require `reference_occurrence_id`, `reference_material_sha256`, and a boolean `replacement_confirmed`. Only consistent saved PolyJet EcoFlex direct materials or known valid six-channel mixers are admitted. The reference must not be changed by the same plan. Dangling references, malformed or incompatible definitions, conflicting aliases, changed fingerprints and shared mutable target IDs remain refused.
 
 For plans using either new action, `mapping_digest` additionally binds every label's action, complete source fingerprint, reference ID/fingerprint and replacement-confirmation choice. Old black-only plan digest semantics remain unchanged. The full reference definition is verified again on archive readback; manifests retain reference identity/fingerprint and the recorded replacement decision. All native-acceptance limitations still apply.
+
+## Optional, explicitly approved numeric adjustment
+
+Omit numeric policy fields for exact validation. A user-approved proposal may add
+`"numeric_policy":"approved-adaptive-decimal-rounding-v2"` and
+`"numeric_max_error":"0.000001"` (example only, percentage points). The actual
+approved maximum is chosen by the user after inspecting the proposed changes, not
+by a fixed software tolerance. Recompute all adjusted values from the original
+workbook, bind both fields to the mapping digest, and refuse any adjustment above
+the approved maximum. No channels may change between zero and nonzero. The audit
+records each original and adjusted recipe and its measured change.

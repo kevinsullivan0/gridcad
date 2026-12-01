@@ -318,14 +318,26 @@ def main():
         keyboard.send_keys('{ESC}',vk_packet=False);keyboard.send_keys('%n',vk_packet=False)
         return location
 
-    def dismiss():
-        if 'diagnostic_close' in state().get('controls',{}):
-            click('diagnostic_close');wait(lambda s:'diagnostic_close' not in s.get('controls',{}),'Diagnostic dialog closes and ordinary workflow resumes')
-        else:
-            dialog=native_dialog({'GridCAD — separate result saved'})
-            keyboard.send_keys('{ENTER}')
-            import win32gui
-            wait(lambda s:not win32gui.IsWindow(dialog.handle),'Native result message closes before the next action')
+    def wait_diagnostic(code,description):
+        # Diagnostic metadata is retained after dismissing a dialog, and the
+        # atomically published QA state can be briefly unavailable. Require a
+        # current mapped Close button alongside the expected diagnostic code.
+        return wait(lambda s:(s.get('diagnostic') or {}).get('code')==code
+                    and 'diagnostic_close' in s.get('controls',{}),description)
+
+    def dismiss_diagnostic():
+        # The journey knows which dialog it expects; never guess from one
+        # transient state read and accidentally wait for a save-result message.
+        wait(lambda s:'diagnostic_close' in s.get('controls',{}),'Diagnostic Close button is mapped')
+        click('diagnostic_close')
+        wait(lambda s:bool(s) and 'diagnostic_close' not in s.get('controls',{}),
+             'Diagnostic dialog closes and ordinary workflow resumes')
+
+    def dismiss_result():
+        dialog=native_dialog({'GridCAD — separate result saved'})
+        keyboard.send_keys('{ENTER}')
+        import win32gui
+        wait(lambda s:not win32gui.IsWindow(dialog.handle),'Native result message closes before the next action')
     def screenshot(name):ImageGrab.grab().save(out/name)
     def load_book(path):
         click('open_workbook');dialog_path(path)
@@ -451,11 +463,11 @@ def main():
         load_book(malformed)
         assert state()['range']=='', 'No valid recipe block must not invent A1:B2'
         enter('range','D4:D4');click('check_recipes')
-        wait(lambda s:s.get('diagnostic',{}).get('code')=='GCD103','Bad per-cell recipe identifies the required six-value format')
-        malformed_report=json.loads(Path(state()['diagnostic']['report']).read_text())
+        malformed_state=wait_diagnostic('GCD103','Bad per-cell recipe identifies the required six-value format')
+        malformed_report=json.loads(Path(malformed_state['diagnostic']['report']).read_text())
         assert 'Recipes' in malformed_report['where'] and 'D4' in malformed_report['where']
         assert 'C/M/Y/K/W/T' in malformed_report['remedy']
-        screenshot('02d-addressed-recipe-error.png');dismiss()
+        screenshot('02d-addressed-recipe-error.png');dismiss_diagnostic()
         cached=out/'cached formula.xlsx';make_workbook(cached,{'D4':'2/0/0/0/98/0'},1,1,formula_cache={'D4':'2/0/0/0/98/0'})
         load_book(cached);enter('range','D4:D4');click('check_recipes')
         wait(lambda s:'1 recipes valid' in s.get('status',''),'Saved formula result works without a blanket attestation checkbox')
@@ -463,9 +475,9 @@ def main():
         screenshot('03-saved-formula-notice.png')
         missing=out/'missing formula.xlsx';make_workbook(missing,{'D4':'2/0/0/0/98/0'},1,1,formula_cache={'D4':None})
         load_book(missing);enter('range','D4:D4');click('check_recipes')
-        wait(lambda s:s.get('diagnostic',{}).get('code')=='GCD102','Missing saved formula result remains refused without a bypass checkbox')
+        missing_state=wait_diagnostic('GCD102','Missing saved formula result remains refused without a bypass checkbox')
         screenshot('03a-missing-saved-result.png')
-        report=Path(state()['diagnostic']['report']);assert report.is_file()
+        report=Path(missing_state['diagnostic']['report']);assert report.is_file()
         report_json=json.loads(report.read_text());assert 'Recipes' in report_json['where'] and 'D4' in report_json['where']
         assert 'Excel' in report_json['remedy'] and 'traceback' in report_json
         click('diagnostic_details');screenshot('03b-technical-details.png');click('diagnostic_copy')
@@ -475,7 +487,7 @@ def main():
         finally:win32clipboard.CloseClipboard()
         assert str(report) in prompt and 'grant file access' in prompt and 'nothing was uploaded' in prompt
         checks.append('Optional local report and copied debugging prompt expose no automatic upload or agent execution')
-        dismiss()
+        dismiss_diagnostic()
         wait(lambda s:s.get('focused_control')=='range','Closing the recipe error restores focus to its highlighted range')
         load_book(example/'DO_NOT_PRINT.xlsx')
         click('open_project');dialog_path(example/'DO_NOT_PRINT.PRINT')
@@ -536,7 +548,7 @@ def main():
         wait(lambda s:not s.get('busy'),'Fit preview finishes')
         select_combo('orientation',1)
         assert not state()['save_enabled']
-        click('preview');wait(lambda s:s.get('diagnostic',{}).get('code')=='GCD201','Incompatible row direction refuses export clearly');dismiss()
+        click('preview');wait_diagnostic('GCD201','Incompatible row direction refuses export clearly');dismiss_diagnostic()
         wait(lambda s:s.get('focused_control')=='range','Shape error returns to its highlighted worksheet range')
         geometry_tab()
         click_sample('synthetic-sample-1-1')
@@ -594,7 +606,7 @@ def main():
         export_folder=out/'export';export_folder.mkdir()
         result=export_folder/'My materials.PRINT';click('save');dialog_path(result)
         wait(lambda s:result.is_file() and not s.get('busy'),'Native save dialog writes the chosen PRINT filename')
-        screenshot('07-saved.png');dismiss()
+        screenshot('07-saved.png');dismiss_result()
         assert sorted(p.name for p in export_folder.iterdir())==['My materials.PRINT']
         audit=state()['last_save_audit'];assert audit['changed_count']==24 and audit['nonmaterial_preservation_passed'] and not audit['print_ready']
         assert audit['physical_mapping_reviewed'] is False
@@ -609,13 +621,13 @@ def main():
         checks.append('Saved candidate independently matches all known physical sample indices/recipes; original inputs unchanged')
         original_output_hash=core.op.digest(result)
         click('save');assert dialog_folder()==export_folder.resolve();dialog_path(result)
-        wait(lambda s:s.get('diagnostic',{}).get('code')=='GCD401','Existing output refuses overwrite with an actionable recovery dialog')
+        wait_diagnostic('GCD401','Existing output refuses overwrite with an actionable recovery dialog')
         assert core.op.digest(result)==original_output_hash
-        screenshot('07a-existing-output-refused.png');dismiss()
+        screenshot('07a-existing-output-refused.png');dismiss_diagnostic()
         wait(lambda s:s.get('save_enabled'),'Save remains ready after filename collision')
         select_tab('helptab');click('diagnostics_settings');click('include_report');click('diagnostics_settings_close')
         geometry_tab();retry=export_folder/'Retry with report.PRINT';click('save');dialog_path(retry)
-        wait(lambda s:retry.is_file() and not s.get('busy'),'Choosing another name succeeds in the same session');dismiss()
+        wait(lambda s:retry.is_file() and not s.get('busy'),'Choosing another name succeeds in the same session');dismiss_result()
         assert (export_folder/'Retry with report.gridcad-report.json').is_file()
         assert core.op.digest(result)==original_output_hash
         select_tab('helptab');click('diagnostics_settings');click('include_report');click('diagnostics_settings_close');geometry_tab()
@@ -637,7 +649,7 @@ def main():
             screenshot('08-'+shape+'-preview.png')
             assert f'{3*columns} cells selected' in state()['selection_summary']
             shaped_output=out/(shape+' different dimensions.PRINT');click('save');dialog_path(shaped_output)
-            wait(lambda s:shaped_output.is_file() and not s.get('busy'),'Different-dimension '+shape+' conversion saves through the real dialog');dismiss()
+            wait(lambda s:shaped_output.is_file() and not s.get('busy'),'Different-dimension '+shape+' conversion saves through the real dialog');dismiss_result()
             before=core.op.project_document(fixture/'DO_NOT_PRINT.PRINT');after=core.op.project_document(shaped_output)
             changed=set(state()['last_save_audit']['changed_occurrence_ids'])
             assert len(changed)==3*columns
@@ -662,7 +674,7 @@ def main():
         assert 'Not mapped' not in state()['detail']
         screenshot('10-reference-ready.png')
         destination=out/'Reference copied.PRINT';click('save');dialog_path(destination)
-        wait(lambda s:destination.is_file() and not s.get('busy'),'Native UI saves explicit reference material copy');dismiss()
+        wait(lambda s:destination.is_file() and not s.get('busy'),'Native UI saves explicit reference material copy');dismiss_result()
         original=core.op.project_document(fixture/'DO_NOT_PRINT.PRINT');saved=core.op.project_document(destination)
         oldnodes,_,oldbodies=core.op.index(original);newnodes,_,newbodies=core.op.index(saved)
         reference=oldnodes[REFERENCE_ID]['material']
@@ -696,7 +708,7 @@ def main():
         click('open_project');dialog_path(broken)
         wait(lambda s:'diagnostic_close' in s.get('controls',{}) and not s.get('busy'),
              'Invalid replacement project shows recoverable error')
-        dismiss()
+        dismiss_diagnostic()
         assert state()['project'] is None and not state()['proposal'] and not state()['save_enabled']
         assert not state()['reference_choices'] and not state().get('geometry_samples')
         screenshot('10b-failed-project-cleared.png')
@@ -750,7 +762,7 @@ def main():
         diagnostic_state=wait(lambda s:s.get('diagnostic',{}).get('code')=='GCD102' and 'diagnostic_copy' in s.get('controls',{}),'Original missing-result error remains visible when report writing fails')
         assert diagnostic_state['diagnostic']['report'] is None
         assert not diagnostic_state['controls']['diagnostic_copy']['enabled']
-        screenshot('11-report-location-unwritable.png');dismiss()
+        screenshot('11-report-location-unwritable.png');dismiss_diagnostic()
         load_book(example/'DO_NOT_PRINT.xlsx');click('check_recipes')
         wait(lambda s:'24 recipes valid' in s.get('status',''),'Manual correction works without agent or writable report directory')
         assert blocked_root.read_text()=='keep this file' and not state()['errors']

@@ -54,7 +54,7 @@ These are separate shell alternatives, not commands to paste together. Native Gr
 
 The desktop app saves a separate result after the mapping and material checks pass. It does not require review checkboxes or notes. `core.save_candidate(...)` uses the same writer checks and records `physical_mapping_reviewed=false`; the saved file still needs checking in GrabCAD before printing. This is separate from the explicitly reviewed CLI/Python route below, whose review arguments retain their existing meaning.
 
-`core.save_print(project_path, workbook_path, proposal, output_path, include_report=False)` is the named desktop-output API. It runs the existing writer and preservation checks, then creates only the chosen `.PRINT` file. Set `include_report=True` to request a neighboring `<name>.gridcad-report.json`. Existing files are refused. A failed optional report does not delete the completed valid PRINT: the returned audit includes `report_warning` and omits `report_path`. The GUI displays that warning. The advanced `save_candidate` and reviewed `save` APIs still produce their complete evidence bundles.
+`core.save_print(project_path, workbook_path, proposal, output_path, include_report=False)` is the named desktop-output API. It runs the existing writer and preservation checks, then creates only the chosen `.PRINT` file for exact recipes. An approved numeric adjustment always requires the neighboring report, even if the optional report setting is off; a report publication failure prevents publishing the adjusted PRINT. Set `include_report=True` to request a neighboring `<name>.gridcad-report.json`. Existing files are refused. A failed optional report does not delete the completed valid PRINT: the returned audit includes `report_warning` and omits `report_path`. The GUI displays that warning. The advanced `save_candidate` and reviewed `save` APIs still produce their complete evidence bundles.
 
 ## Python API
 
@@ -94,3 +94,7 @@ The reference must be a consistent saved PolyJet EcoFlex direct material (C/M/Y/
 ## Desktop saved formula results
 
 The desktop uses `cache_policy="saved"` when reading a selection or proposing a mapping. It reads existing saved results only and records `formula_cache_policy="saved_cache"`, with `formula_results_recalculated=false` in its audit. Missing/error results still fail. This policy is limited to unverified desktop candidates; it does not satisfy the reviewed operator/CLI freshness confirmation. Existing `cache_confirmed=True` and CLI confirmation behavior is unchanged.
+
+## Explicit, user-bounded decimal rounding
+
+The CLI defaults to exact validation. When an adjustment is feasible for every selected cell it reports the affected count, maximum per-channel error and worst-case example. Re-run with `--approve-rounding-max-error PERCENTAGE_POINTS` only if acceptable. The Python API accepts `numeric_policy=core.op.ROUNDING_POLICY, numeric_max_error="..."`; read_rectangle/propose with `offer_rounding=True` and exact policy raise `core.RoundingAvailable` only when the full selected rectangle is eligible. The plan binds the policy and approved maximum to the original workbook SHA and mapping digest; apply independently recomputes and enforces the maximum, recording original/adjusted text and measured delta. No fixed error cutoff is imposed.

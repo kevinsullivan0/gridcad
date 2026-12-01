@@ -5,11 +5,8 @@ FIELDS = ('cyan', 'magenta', 'yellow', 'black', 'white', 'clear')
 class ValidationError(ValueError):
     pass
 
-def validate_recipe(values, *, order='CMYKWT', tolerance=Decimal(0)):
-    if len(order) != 6 or set(order) != set(CHANNELS):
-        raise ValidationError('Channel order must explicitly contain C M Y K W T exactly once.')
-    if not tolerance.is_finite() or tolerance < 0 or tolerance > Decimal('0.1'):
-        raise ValidationError('Sum tolerance must be finite and between 0 and 0.1 percentage points.')
+def parse_channels(values):
+    """Validate channel syntax, finiteness and range, independent of the total."""
     if len(values) != 6:
         raise ValidationError('Exactly six positional channel values are required; missing positions are ambiguous.')
     numbers = []
@@ -25,6 +22,14 @@ def validate_recipe(values, *, order='CMYKWT', tolerance=Decimal(0)):
         if not d.is_finite() or not Decimal(0) <= d <= Decimal(100):
             raise ValidationError(f'Channel percentage outside finite 0..100: {value!r}')
         numbers.append(d)
+    return numbers
+
+def validate_recipe(values, *, order='CMYKWT', tolerance=Decimal(0)):
+    if len(order) != 6 or set(order) != set(CHANNELS):
+        raise ValidationError('Channel order must explicitly contain C M Y K W T exactly once.')
+    if not tolerance.is_finite() or tolerance < 0 or tolerance > Decimal('0.1'):
+        raise ValidationError('Sum tolerance must be finite and between 0 and 0.1 percentage points.')
+    numbers = parse_channels(values)
     with localcontext() as ctx:
         ctx.prec = max(64, sum(len(x.as_tuple().digits) + abs(x.as_tuple().exponent) for x in numbers) + 10)
         total = sum(numbers, Decimal(0))
@@ -33,4 +38,5 @@ def validate_recipe(values, *, order='CMYKWT', tolerance=Decimal(0)):
         raise ValidationError(f'Channel total is {total}, not 100 (tolerance {tolerance}). No normalization performed.')
     recipe = dict(zip(order, numbers))
     return {'channels': {k: str(recipe[k]) for k in CHANNELS}, 'total': str(total), 'sum_tolerance': str(tolerance)}
+
 

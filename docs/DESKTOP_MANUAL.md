@@ -23,6 +23,6 @@ The app has one short **Help** tab. **Diagnostics** contains an optional convers
 
 Wait for loading, matching or saving to finish. Large previews may omit detail, as stated on screen; saved geometry is unchanged. If a selected group overlaps the samples or the rectangle has a different shape, correct the indicated choice. Do not guess unclear labels from a simplified preview.
 
-## Tiny Excel decimal discrepancies
+## Excel decimal discrepancies
 
-If exact validation fails but the complete recipe rectangle can be repaired within 1e-10 percentage points per channel, GridCAD offers an explicit confirmation dialog. Choose Yes only if the stated rounding is acceptable; otherwise correct the workbook and retry. The original workbook is never changed, final totals are exactly 100%, and adjustment details are saved in the audit.
+If exact validation fails but all recipes in the selected rectangle can be adjusted, GridCAD shows the actual maximum channel error in percentage points, affected count, and a worst-case cell with original and proposed values. Choose Yes only if the displayed maximum is acceptable; otherwise correct the workbook and retry. There is no preset tolerance. The original workbook is never changed, final totals are exactly 100%, zero channels are preserved, and adjustment details are saved in the audit.

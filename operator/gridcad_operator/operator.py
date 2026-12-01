@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from xml.parsers import expat
 import zipfile
 
-from .core import CHANNELS, FIELDS, ValidationError, validate_recipe
+from .core import CHANNELS, FIELDS, ValidationError, validate_recipe, parse_channels
 from .material_converter import EcoFlexMaterialProvider, PROFILE as MATERIAL_PROFILE
 
 PLACEMENT_PROFILE = 'conservative-2170-cm-quarterturn-identity-compose-v2'
@@ -322,15 +322,26 @@ def recipe(value):
     return validate_recipe([t.strip() for t in tokens])
 
 
-# Exact remains the default. This narrowly bounded policy is a separate user
-# decision, not a general sum tolerance or a normalization of arbitrary ratios.
-ROUNDING_POLICY = 'approved-10dp-bounded-v1'
-ROUNDING_LIMIT = D('0.0000000001')
-ROUNDING_TOTAL_LIMIT = D('0.000000000001')
+# The fallback is a proposal, not a hidden tolerance. The caller must bind
+# a user's actual approved maximum error before converting any source.
+ROUNDING_POLICY = 'approved-adaptive-decimal-rounding-v2'
 
 
-def checked_recipe(value, policy='exact', provider=None):
-    """Return (exact serialized recipe, optional original/adjusted audit)."""
+def approved_max_error(value):
+    if not isinstance(value, str) or len(value) > 256:
+        fail('Explicitly approve a decimal maximum channel error before rounding.')
+    try:
+        maximum = D(value)
+    except ArithmeticError:
+        fail('Invalid approved maximum channel error.')
+    if (not maximum.is_finite() or not 0 <= maximum <= 100
+            or len(maximum.as_tuple().digits) > 128 or abs(maximum.as_tuple().exponent) > 128):
+        fail('Invalid approved maximum channel error (percentage points).')
+    return maximum
+
+
+def checked_recipe(value, policy='exact', provider=None, max_error=None):
+    """Return an exact recipe and optional proposed adjustment, never write."""
     if policy not in ('exact', ROUNDING_POLICY):
         fail('Unknown numeric recipe policy.')
     provider = provider or EcoFlexMaterialProvider()
@@ -346,26 +357,46 @@ def checked_recipe(value, policy='exact', provider=None):
         tokens = [t.strip() for t in value.split('/')]
         if len(tokens) != 6 or any(not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', t) for t in tokens):
             raise original
-        # Validate all six values and their total BEFORE rounding; never admit
-        # missing, out-of-range, or materially inconsistent values.
-        try:
-            near = validate_recipe(tokens, tolerance=ROUNDING_TOTAL_LIMIT)
-            values = [D(near['channels'][c]) for c in CHANNELS]
-            with localcontext() as ctx:
-                ctx.prec = 200
-                adjusted = [v.quantize(ROUNDING_LIMIT, rounding=ROUND_HALF_EVEN) for v in values]
-                largest = max(range(6), key=lambda i: adjusted[i])
-                adjusted[largest] += D(100) - sum(adjusted)
-                delta = max(abs(a-b) for a,b in zip(values, adjusted))
-                if delta > ROUNDING_LIMIT or any((a == 0) != (b == 0) for a,b in zip(values, adjusted)):
-                    raise original
-            result = validate_recipe([format(v, 'f') for v in adjusted])
-            provider.sample(result)
-        except (ValidationError, ArithmeticError):
+        # Validate the six channel values independently. Do not impose an
+        # arbitrary total-error cutoff: the measured adjustment is disclosed.
+        values = parse_channels(tokens)
+        # Attempt the finest decimal precision present in the source, lowering
+        # precision only as needed for native serialization. Balance the total
+        # using a positive channel; never invent or erase a resin channel.
+        best = None
+        with localcontext() as ctx:
+            ctx.prec = 200
+            digits = max(0, max(-v.as_tuple().exponent for v in values))
+            for places in range(digits, -1, -1):
+                quantum = D(1).scaleb(-places)
+                rounded = [v.quantize(quantum, rounding=ROUND_HALF_EVEN) for v in values]
+                if any((a == 0) != (b == 0) for a,b in zip(values, rounded)):
+                    continue
+                residual = D(100) - sum(rounded)
+                for i in sorted(range(6), key=lambda i: (-rounded[i],i)):
+                    if values[i] == 0 or not 0 < rounded[i] + residual <= 100:
+                        continue
+                    adjusted = rounded.copy()
+                    adjusted[i] += residual
+                    try:
+                        result = validate_recipe([format(v.normalize(), 'f') for v in adjusted])
+                        provider.sample(result)
+                    except ValidationError:
+                        continue
+                    delta = max(abs(a-b) for a,b in zip(values, adjusted))
+                    if best is None or delta < best[0]:
+                        best = (delta, result, places)
+                if best is not None:
+                    break
+        if best is None:
             raise original
+        delta, result, places = best
+        if max_error is not None and delta > approved_max_error(max_error):
+            fail(f'Proposed maximum channel change {delta} percentage points exceeds your approved maximum {max_error}; review the adjustment again.')
         return result, {'original': value,
-                        'adjusted': '/'.join(result['channels'][c] for c in CHANNELS),
-                        'max_channel_delta': str(delta)}
+                        'adjusted': '/'.join(format(D(result['channels'][c]), 'f') for c in CHANNELS),
+                        'max_channel_delta': str(delta), 'decimal_places':places}
+
 
 def black(material):
     meta = material.get('metadata', {})
@@ -562,6 +593,7 @@ def mapping_digest(plan):
     }
     if 'numeric_policy' in plan:
         binding['numeric_policy'] = plan['numeric_policy']
+        binding['numeric_max_error'] = plan.get('numeric_max_error')
     # Preserve historical black-plan digests, but bind every new reference
     # policy decision to review, not merely the target membership.
     if any(s.get('action') in ('copy_native_reference','preserve_reference_material') for s in plan['labels']):
@@ -575,7 +607,7 @@ def mapping_digest(plan):
 def prepare(project, xlsx, plan):
     keys(plan, ('plan_version','archive_sha256','workbook_sha256','source_version','placement_profile',
                 'material_profile','allow_unverified_material_profile','review','sheet','range',
-                'formula_cache_policy','expected_counts','samples','labels','preserve_occurrence_ids'), ('axes','numeric_policy'))
+                'formula_cache_policy','expected_counts','samples','labels','preserve_occurrence_ids'), ('axes','numeric_policy','numeric_max_error'))
     if plan['plan_version'] != 1 or type(plan['plan_version']) is not int: fail('Unknown plan version.')
     if plan['archive_sha256'] != digest(project) or plan['workbook_sha256'] != digest(xlsx): fail('Source hash differs from reviewed plan.')
     if plan['placement_profile'] not in (PLACEMENT_PROFILE, *REVIEWED_ID_PROFILES) or plan['material_profile'] != MATERIAL_PROFILE: fail('Unknown explicit profile.')
@@ -601,6 +633,9 @@ def prepare(project, xlsx, plan):
         fail('Saved formula results without a freshness attestation are allowed only for unverified desktop candidates. Reviewed plans require confirmed current caches or values only.')
     numeric_policy = plan.get('numeric_policy','exact')
     if numeric_policy not in ('exact', ROUNDING_POLICY): fail('Unknown numeric recipe policy.')
+    max_error = plan.get('numeric_max_error')
+    if numeric_policy == ROUNDING_POLICY: approved_max_error(max_error)
+    elif 'numeric_max_error' in plan: fail('Maximum channel error requires explicit adjustment policy.')
     doc = project_document(project)
     if doc['version'] != plan['source_version']: fail('Source version changed.')
     original = copy.deepcopy(doc)
@@ -658,7 +693,7 @@ def prepare(project, xlsx, plan):
         stored = sheet.get(entry['cell'])
         if not stored or stored['value'] is None or stored['type'] == 'e': fail('Missing cache/value or worksheet error.')
         if stored['formula'] and plan['formula_cache_policy'] not in ('confirmed_current_cache', 'saved_cache'): fail('Formula needs confirmed current calculation cache or values-only copy.')
-        requested, numeric_adjustment = checked_recipe(stored['value'], numeric_policy, provider)
+        requested, numeric_adjustment = checked_recipe(stored['value'], numeric_policy, provider, max_error)
         independent = validate_recipe(entry['expected_percentages'])
         if any(D(requested['channels'][c]) != D(independent['channels'][c]) for c in CHANNELS):
             fail('Worksheet disagrees with independently expected label-derived recipe.')
@@ -899,6 +934,7 @@ def apply(project, xlsx, plan, out_dir):
                  'review_mode':plan['review'].get('mode','explicit_review')}
         adjustments = [{'cell':item['cell'], **item['numeric_adjustment']} for item in assignments if 'numeric_adjustment' in item]
         audit['numeric_policy'] = plan.get('numeric_policy','exact')
+        audit['numeric_approved_max_error'] = plan.get('numeric_max_error')
         audit['numeric_adjustments'] = adjustments
         audit['numeric_adjusted_count'] = len(adjustments)
         audit['numeric_max_channel_delta'] = str(max((D(item['max_channel_delta']) for item in adjustments), default=D(0)))

@@ -139,7 +139,7 @@ class RecoveryAcceptance(unittest.TestCase):
     def test_bounded_rounding_requires_explicit_user_consent(self):
         self.configured()
         # A synthetic decimal residual is small enough to offer bounded rounding.
-        original = '30.2013422818792/29.5973154362416/30.2013422818792/0/0/10.0000000000001'
+        original = '30/30/30/0/0/9.9'
         # Use an actual separately generated workbook, not edited in-memory state.
         from tools.make_desktop_examples import make_workbook
         from desktop_core import address
@@ -164,6 +164,7 @@ class RecoveryAcceptance(unittest.TestCase):
         prompt.assert_called_once()
         self.assertIsNotNone(self.app.proposal)
         self.assertEqual(self.app.proposal['plan']['numeric_policy'], gui.core.op.ROUNDING_POLICY)
+        self.assertEqual(self.app.proposal['plan']['numeric_max_error'], '0.1')
         self.assertEqual(sum('numeric_adjustment' in row for row in self.app.proposal['mapping']), 1)
         self.assertEqual(self.app.book['Recipes']['D4']['value'], original)
         self.assertNotEqual(str(self.app.controls['save']['state']), 'disabled')

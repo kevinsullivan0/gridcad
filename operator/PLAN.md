@@ -52,3 +52,13 @@ Both require `reference_occurrence_id`, `reference_material_sha256`, and a boole
 
 For plans using either new action, `mapping_digest` additionally binds every label's action, complete source fingerprint, reference ID/fingerprint and replacement-confirmation choice. Old black-only plan digest semantics remain unchanged. The full reference definition is verified again on archive readback; manifests retain reference identity/fingerprint and the recorded replacement decision. All native-acceptance limitations still apply.
 
+## Optional, explicitly approved numeric adjustment
+
+Omit numeric policy fields for exact validation. A user-approved proposal may add
+`"numeric_policy":"approved-adaptive-decimal-rounding-v2"` and
+`"numeric_max_error":"0.000001"` (example only, percentage points). The actual
+approved maximum is chosen by the user after inspecting the proposed changes, not
+by a fixed software tolerance. Recompute all adjusted values from the original
+workbook, bind both fields to the mapping digest, and refuse any adjustment above
+the approved maximum. No channels may change between zero and nonzero. The audit
+records each original and adjusted recipe and its measured change.

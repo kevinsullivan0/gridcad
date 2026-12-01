@@ -23,17 +23,32 @@ class BoundedRoundingTests(unittest.TestCase):
             core.read_rectangle(book,'Recipes','A1:A1',offer_rounding=True)
         self.assertEqual(offered.exception.count,1)
         self.assertLessEqual(offered.exception.max_delta,D('1e-10'))
-        rows,_=core.read_rectangle(book,'Recipes','A1:A1',numeric_policy=op.ROUNDING_POLICY)
+        rows,_=core.read_rectangle(book,'Recipes','A1:A1',numeric_policy=op.ROUNDING_POLICY,numeric_max_error=str(offered.exception.max_delta))
         self.assertEqual(sum(map(D,rows[0]['percentages'])),100)
         self.assertEqual(rows[0]['numeric_adjustment']['original'],original)
         self.assertEqual(book['Recipes']['A1']['value'],original)
         self.assertEqual(core.suggest_range(book['Recipes']),'A1:A1')
 
-    def test_invalid_totals_channels_and_nonzero_to_zero_refused(self):
-        for invalid in ['30/30/30/0/0/9.9','-1/0/0/0/0/101','30/30/30/0/10','0.000000000001/0/0/0/0/99.9999999999991','100/0/0/0/0/no']:
+    def test_invalid_channel_values_and_all_zero_refused(self):
+        for invalid in ['-1/0/0/0/0/101','30/30/30/0/10','0/0/0/0/0/0','100/0/0/0/0/no']:
             with self.subTest(invalid=invalid):
                 with self.assertRaises(op.ValidationError):
                     op.checked_recipe(invalid,op.ROUNDING_POLICY)
+
+    def test_user_chooses_error_not_a_fixed_cutoff(self):
+        raw = '30/30/30/0/0/9.9'
+        book = {'Recipes': {'A1': {'value':raw,'type':'s','formula':False}}}
+        with self.assertRaises(core.RoundingAvailable) as offered:
+            core.read_rectangle(book,'Recipes','A1:A1',offer_rounding=True)
+        self.assertEqual(offered.exception.max_delta,D('0.1'))
+        self.assertEqual(offered.exception.worst_cell['cell'],'A1')
+        with self.assertRaises(op.ValidationError):
+            core.read_rectangle(book,'Recipes','A1:A1',numeric_policy=op.ROUNDING_POLICY)
+        with self.assertRaises(op.ValidationError):
+            core.read_rectangle(book,'Recipes','A1:A1',numeric_policy=op.ROUNDING_POLICY,numeric_max_error='0.01')
+        cells,_=core.read_rectangle(book,'Recipes','A1:A1',numeric_policy=op.ROUNDING_POLICY,numeric_max_error='0.1')
+        self.assertEqual(sum(map(D,cells[0]['percentages'])),100)
+        self.assertEqual([D(x)==0 for x in cells[0]['percentages']],[False,False,False,True,True,False])
 
     def test_approved_policy_bound_to_plan_and_recomputed_on_save(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -43,10 +58,16 @@ class BoundedRoundingTests(unittest.TestCase):
             raw='30.2013422818792/29.5973154362416/30.2013422818792/0/0/10.0000000000001'
             make_workbook(book,{'D4':raw,'D5':'0/0/0/0/100/0','E4':'25/0/0/0/75/0','E5':'0/25/0/0/75/0'},2,2)
             p=core.load_project(project);w=core.read_workbook(book)
-            kwargs=dict(sheet='Recipes',selected_range='D4:E5',sample_name='Sample',label_container='synthetic-labels',orientation='Rows down; columns right',numeric_policy=op.ROUNDING_POLICY)
+            kwargs=dict(sheet='Recipes',selected_range='D4:E5',sample_name='Sample',label_container='synthetic-labels',orientation='Rows down; columns right',numeric_policy=op.ROUNDING_POLICY,numeric_max_error='0.01')
             proposal=core.propose(p,book,w,**kwargs)
             plan=core.candidate_plan(proposal)
             bad=copy.deepcopy(plan);bad.pop('numeric_policy')
+            with self.assertRaises(op.ValidationError):
+                op.prepare(project,book,bad)
+            stricter=copy.deepcopy(plan);stricter['numeric_max_error']='0'
+            stricter['review']['mapping_sha256']=op.mapping_digest(stricter)
+            with self.assertRaisesRegex(op.ValidationError,'exceeds your approved maximum'):
+                op.prepare(project,book,stricter)
             with self.assertRaises(op.ValidationError):
                 op.prepare(project,book,bad)
             self.assertNotEqual(op.mapping_digest(bad),op.mapping_digest(plan))
@@ -56,7 +77,8 @@ class BoundedRoundingTests(unittest.TestCase):
             self.assertFalse(audit['print_ready'])
             self.assertEqual(audit['numeric_adjusted_count'],1)
             self.assertEqual(audit['numeric_adjustments'][0]['original'],raw)
-            self.assertLessEqual(D(audit['numeric_max_channel_delta']),D('1e-10'))
+            self.assertLessEqual(D(audit['numeric_max_channel_delta']),D('0.01'))
+            self.assertEqual(audit['numeric_approved_max_error'],'0.01')
             self.assertEqual(initial,op.digest(book))
             saved=op.project_document(root/'result/candidate_UNVERIFIED.PRINT')
             nodes,_,_=op.index(saved)

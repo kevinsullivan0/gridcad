@@ -87,4 +87,4 @@ Choose fresh temporary names. The invented fixtures are mathematical contract te
 
 ## Audited numeric fallback
 
-Exact decimal and binary64 validation remains the default. A plan may explicitly declare `"numeric_policy":"approved-10dp-bounded-v1"` for tiny precision discrepancies. The writer recomputes the approved adjustment from the unchanged source workbook, enforces a 1e-10 percentage point maximum per-channel error, preserves zero/nonzero channels, checks the exact final total and records each change. No arbitrary normalization is allowed.
+Exact decimal and binary64 validation remains the default. A plan may explicitly declare `"numeric_policy":"approved-adaptive-decimal-rounding-v2"` and `"numeric_max_error":"..."` (a nonnegative decimal string in percentage points). The maximum must be chosen by the user after reviewing the actual proposal. The writer recomputes adjustments from the unchanged source workbook, refuses any channel change above the approved maximum, preserves zero/nonzero channels, checks exact final totals and records each change. No silent normalization is allowed.

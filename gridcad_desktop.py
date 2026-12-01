@@ -1281,15 +1281,19 @@ class App:
         return (id(self.book), str(self.workbook_path), self.sheet.get(), self.cell_range.get().upper())
 
     def numeric_policy(self):
-        return core.op.ROUNDING_POLICY if getattr(self, '_numeric_approval', None) == self.numeric_approval_key() else 'exact'
+        return core.op.ROUNDING_POLICY if self.numeric_max_error() is not None else 'exact'
+
+    def numeric_max_error(self):
+        approved = getattr(self, '_numeric_approval', None)
+        return approved[1] if approved and approved[0] == self.numeric_approval_key() else None
 
     def offer_recipe_rounding(self, exc, retry):
         if not isinstance(exc, core.RoundingAvailable):
             return False
-        if messagebox.askyesno('GridCAD — bounded rounding available',
-            f'Exact validation failed for {exc.count} recipes. GridCAD can round them to 10 decimal places, with a maximum channel change of {exc.max_delta} percentage points (at most 10⁻¹⁰). Zero channels are preserved, and the final total will be exactly 100%. The original workbook stays unchanged; the result audit records every adjustment.\n\nProceed with this bounded rounding?',
+        if messagebox.askyesno('GridCAD — recipe adjustment available',
+            f"Exact validation failed for {exc.count} recipes. GridCAD can round and balance them to exactly 100%, with a maximum channel change of {exc.max_delta} percentage points. Zero channels are preserved, and the final total will be exactly 100%. The original workbook stays unchanged; the result audit records every adjustment.\n\nLargest change: {exc.worst_cell['cell']}\nOriginal: {exc.worst_cell['original']}\nProposed: {exc.worst_cell['adjusted']}\n\nApprove this maximum error and proceed with the proposed adjustments?",
             parent=self.root):
-            self._numeric_approval = self.numeric_approval_key()
+            self._numeric_approval = (self.numeric_approval_key(), str(exc.max_delta))
             self.root.after_idle(retry)
         else:
             self.status.set('Rounding not approved. Exact validation remains required.')
@@ -1301,12 +1305,12 @@ class App:
             if not self.book:core.op.fail('Open an Excel workbook first.')
             # Tk variables must only be read here, never inside the worker.
             book=self.book;sheet=self.sheet.get();selected=self.cell_range.get()
-            cache_policy='saved';revision=self.revision;numeric_policy=self.numeric_policy()
+            cache_policy='saved';revision=self.revision;numeric_policy=self.numeric_policy();numeric_max_error=self.numeric_max_error()
             self.operation_context={'workbook':str(self.workbook_path),'sheet':sheet,'range':selected}
         except Exception as exc:
             self.show_error(exc);return False
         def work():
-            cells,shape=core.read_rectangle(book,sheet,selected,cache_policy=cache_policy,numeric_policy=numeric_policy,offer_rounding=True)
+            cells,shape=core.read_rectangle(book,sheet,selected,cache_policy=cache_policy,numeric_policy=numeric_policy,offer_rounding=True,numeric_max_error=numeric_max_error)
             return len(cells),shape,sum('numeric_adjustment' in c for c in cells)
         def done(result):
             if (self.book is not book or self.revision!=revision
@@ -1314,7 +1318,7 @@ class App:
                 self.status.set('Worksheet inputs changed during checking. Check recipes again.');return
             count,shape,adjusted=result
             self.operation_errors={};self.refresh_feedback()
-            self.status.set(f'{count} recipes valid: {shape[0]} rows × {shape[1]} columns. '+(f'{adjusted} recipes use approved bounded rounding; final totals checked exactly.' if adjusted else 'Every channel and total checked exactly.'))
+            self.status.set(f'{count} recipes valid: {shape[0]} rows × {shape[1]} columns. '+(f'{adjusted} recipes use approved recipe adjustments; final totals checked exactly.' if adjusted else 'Every channel and total checked exactly.'))
         def failed(exc):
             if self.book is not book or revision!=self.revision or self.sheet.get()!=sheet or self.cell_range.get()!=selected:
                 return False
@@ -1328,7 +1332,7 @@ class App:
         try:
             if not self.book or not self.project:core.op.fail('Open both the workbook and the project first.')
             args=(self.project,self.workbook_path,self.book,self.sheet.get(),self.cell_range.get(),self.sample.get(),self.container_ids.get(self.labels.get()),self.orientation.get())
-            kwargs={'transpose':self.transpose.get(),'cache_policy':'saved','numeric_policy':self.numeric_policy(),'offer_rounding':True,
+            kwargs={'transpose':self.transpose.get(),'cache_policy':'saved','numeric_policy':self.numeric_policy(),'numeric_max_error':self.numeric_max_error(),'offer_rounding':True,
                     'label_mode':'black' if self.label_mode.get()=='Direct black' else 'reference',
                     'label_reference':self.reference_ids.get(self.label_reference.get()),
                     'confirm_label_replacement':self.replace_labels.get()}
@@ -1345,7 +1349,7 @@ class App:
             p=proposal['plan'];changes=sum(x['action']!='preserve_exact_mixer' for x in p['samples'])+sum(x['action']!='preserve_native_black' for x in p['labels'])
             self.summary.set(f"{len(p['samples'])} mapped samples • {len(p['labels'])} labels • {proposal['preserved_count']} unrelated bodies preserved • {changes} material changes. Check four corners and interior recipes; heed the preview detail notice.")
             adjusted=sum('numeric_adjustment' in row for row in proposal['mapping'])
-            if adjusted:self.summary.set(self.summary.get()+f' {adjusted} recipes use approved bounded rounding.')
+            if adjusted:self.summary.set(self.summary.get()+f' {adjusted} recipes use approved recipe adjustments.')
             for row in proposal['mapping']:
                 self.mapping_tree.insert('', 'end', iid=row['id'], values=(row['cell'],*row['percentages'],self.recipe_action_text(row['action']),row['id']))
             if conflicts:

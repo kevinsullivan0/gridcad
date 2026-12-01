@@ -23,10 +23,16 @@ from .material_converter import EcoFlexMaterialProvider, PROFILE as MATERIAL_PRO
 
 PLACEMENT_PROFILE = 'conservative-2170-cm-quarterturn-identity-compose-v2'
 REVIEWED_ID_PROFILE = 'reviewed-ids-2170-material-only-translation-compose-v1'
+REVIEWED_ID_PROFILE_2190 = 'reviewed-ids-2190-cm-identity-material-only-translation-compose-v1'
+REVIEWED_ID_PROFILES = (REVIEWED_ID_PROFILE, REVIEWED_ID_PROFILE_2190)
 SOURCE_VERSION = {
     'applicationName': 'GrabCAD Print', 'applicationVersion': '1.117.12.3985',
     'versionNumbers': {k: {'internal': 2170, 'external': '1.117'}
                        for k in ('print', 'fdm', 'pbf', 'origin', 'pj')},
+}
+SOURCE_VERSION_2190 = {
+    'applicationName': 'GrabCAD Print', 'applicationVersion': '1.119.12.5293',
+    'versionNumbers': {**{k: {'internal': 2190, 'external': '1.119'} for k in ('fdm','pbf','origin','pj')}, 'print': {'internal': 2191}},
 }
 NS = {'m': 'http://schemas.openxmlformats.org/spreadsheetml/2006/main'}
 REL = '{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id'
@@ -400,13 +406,20 @@ def matrix(value, linear):
     if value[12:] != [0, 0, 0, 1]: fail('Non-affine/column-major transform refused.')
 
 
+def reviewed_id_profile(document):
+    return REVIEWED_ID_PROFILE_2190 if document['version'] == SOURCE_VERSION_2190 else REVIEWED_ID_PROFILE
+
+
 def placement(document, nodes, bodies, profile=PLACEMENT_PROFILE):
-    if profile not in (PLACEMENT_PROFILE, REVIEWED_ID_PROFILE): fail('Unknown placement/storage profile.')
-    if document['version'] != SOURCE_VERSION: fail('Source version is outside the reviewed source profile.')
+    if profile not in (PLACEMENT_PROFILE, *REVIEWED_ID_PROFILES):
+        fail('Unknown placement/storage profile.')
+    new_profile = profile == REVIEWED_ID_PROFILE_2190
+    if document['version'] != (SOURCE_VERSION_2190 if new_profile else SOURCE_VERSION):
+        fail('Source version is outside the reviewed source profile.')
     identity = [1, 0, 0, 0, 1, 0, 0, 0, 1]
     tenth = [D('.1'), 0, 0, 0, D('.1'), 0, 0, 0, D('.1')]
     quarter = [0, 1, 0, -1, 0, 0, 0, 0, 1]
-    tray_linear = [D(x)/10 for x in quarter]
+    tray_linear = tenth if new_profile else [D(x)/10 for x in quarter]
     roots = {n['id'] for n in document['project']['rootOccurrences']}
     for oid, node in nodes.items():
         if node.get('featureManager') != {'uniqueFeatures':[], 'currentStateIndices':[]}:
@@ -422,7 +435,7 @@ def placement(document, nodes, bodies, profile=PLACEMENT_PROFILE):
         if props.get('info.units', {}).get('value') != 'CM': fail('Units properties disagree.')
         if props.get('scale.factor', {}).get('value') != {'x':100, 'y':100, 'z':100}: fail('Unknown percentage scale.')
         if 'orientation' in props:
-            matrix(props['orientation']['value'], quarter)
+            matrix(props['orientation']['value'], identity if new_profile else quarter)
             if any(props['orientation']['value'][i] != 0 for i in (3,7,11)):
                 fail('Translated orientation property is outside this reviewed profile.')
     common_linear = None
@@ -437,7 +450,7 @@ def placement(document, nodes, bodies, profile=PLACEMENT_PROFILE):
         matrix(compose, identity)
         if profile == PLACEMENT_PROFILE and compose != [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]:
             fail('Nonidentity composeTransform is unsupported without native composition semantics; no translation-looking-field inference.')
-        if profile == REVIEWED_ID_PROFILE:
+        if profile in REVIEWED_ID_PROFILES:
             # Storage-form admission only. Never use this field to derive a
             # position, grid rank, unit conversion or native composition claim.
             if any(compose[r*4+c] != identity[r*3+c] for r in range(3) for c in range(3)):
@@ -446,7 +459,7 @@ def placement(document, nodes, bodies, profile=PLACEMENT_PROFILE):
             if any(abs(v)>1 for v in translation):
                 fail('Reviewed-ID compose translation exceeds its bounded storage profile.')
             compose_translations.append(translation)
-    if profile == REVIEWED_ID_PROFILE:
+    if profile in REVIEWED_ID_PROFILES:
         for axis in range(3):
             values = [v[axis] for v in compose_translations]
             if max(values)-min(values)>D('1e-12'):
@@ -461,7 +474,7 @@ def inspect(project, xlsx):
     return {
         'archive_sha256':digest(project), 'workbook_sha256':digest(xlsx), 'source_version':document['version'],
         'placement_profile_supported': _placement_supported(document, nodes, bodies),
-        'reviewed_id_storage_form_supported': _placement_supported(document, nodes, bodies, REVIEWED_ID_PROFILE),
+        'reviewed_id_storage_form_supported': _placement_supported(document, nodes, bodies, reviewed_id_profile(document)),
         'warning':'Inspection is not a mapping decision or native application acceptance. Review actual printed glyph geometry.',
         'workbook':workbook(xlsx), 'archive_entries':entries,
         'leaves':[{'occurrence_id':oid, 'tray_body_id':bodies[oid]['id'], 'name':nodes[oid].get('name'),
@@ -518,8 +531,8 @@ def prepare(project, xlsx, plan):
                 'formula_cache_policy','expected_counts','samples','labels','preserve_occurrence_ids'), ('axes',))
     if plan['plan_version'] != 1 or type(plan['plan_version']) is not int: fail('Unknown plan version.')
     if plan['archive_sha256'] != digest(project) or plan['workbook_sha256'] != digest(xlsx): fail('Source hash differs from reviewed plan.')
-    if plan['placement_profile'] not in (PLACEMENT_PROFILE, REVIEWED_ID_PROFILE) or plan['material_profile'] != MATERIAL_PROFILE: fail('Unknown explicit profile.')
-    reviewed_ids = plan['placement_profile'] == REVIEWED_ID_PROFILE
+    if plan['placement_profile'] not in (PLACEMENT_PROFILE, *REVIEWED_ID_PROFILES) or plan['material_profile'] != MATERIAL_PROFILE: fail('Unknown explicit profile.')
+    reviewed_ids = plan['placement_profile'] in REVIEWED_ID_PROFILES
     if reviewed_ids and 'axes' in plan: fail('Reviewed-ID material-only plans must omit axes; no translation-rank mapping proof is used.')
     if not reviewed_ids and 'axes' not in plan: fail('Identity-compose lattice mode requires explicit axes.')
     if plan['allow_unverified_material_profile'] is not True: fail('Explicit unverified material-profile acknowledgement required.')
@@ -828,9 +841,9 @@ def apply(project, xlsx, plan, out_dir):
                  'unchanged_nonproject_payloads':len(payloads), 'nonmaterial_preservation_passed':True,
                  'all_existing_ids_preserved':True, 'native_open_recompose_save_verified':False,
                  'print_ready':False, 'material_provider':provider.evidence(),
-                 'mapping_mode':'reviewed_exact_ids' if plan['placement_profile']==REVIEWED_ID_PROFILE else 'identity_compose_lattice_check',
+                 'mapping_mode':'reviewed_exact_ids' if plan['placement_profile'] in REVIEWED_ID_PROFILES else 'identity_compose_lattice_check',
                  'mapping_sha256':mapping_digest(plan),
-                 'placement_interpretation':'not_interpreted_source_transforms_preserved' if plan['placement_profile']==REVIEWED_ID_PROFILE else 'restricted_identity_compose_lattice',
+                 'placement_interpretation':'not_interpreted_source_transforms_preserved' if plan['placement_profile'] in REVIEWED_ID_PROFILES else 'restricted_identity_compose_lattice',
                  'physical_mapping_automatically_verified':False,
                  'physical_mapping_reviewed':plan['review']['geometry_and_labels_confirmed'],
                  'review_mode':plan['review'].get('mode','explicit_review')}
@@ -887,3 +900,4 @@ def main():
 
 
 if __name__=='__main__': main()
+

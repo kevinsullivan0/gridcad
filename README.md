@@ -31,7 +31,7 @@ The EXE is unsigned. GridCAD does not disable Windows protections or bypass an o
 - Windows x64. The included EXE has its own runtime; the alternate source method uses verified official Python 3.13 with Tk.
 - Rectangular grids with distinguishable samples, including mixed shapes and heights. Irregular, triangular, hexagonal and stacked 3D layouts need other adapters.
 - Six-channel C/M/Y/K/W/T worksheet recipes totaling exactly 100%. Formula cells need current results saved by Excel.
-- The reviewed GrabCAD Print 1.117.12.3985 storage profile, schema 2170, with validated geometry, identities and materials. A matching version header alone is not sufficient.
+- The individually reviewed GrabCAD Print 1.117.12.3985 storage profile (schema 2170) and 1.119.12.5293 profile (Print 2191, providers 2190), with validated geometry, identities and materials. A matching version header alone is not sufficient.
 - Supported EcoFlex sample recipes and complete compatible label-material assignments already present in the project.
 
 Unsupported inputs are explained rather than silently changed. Large previews may omit display detail; the saved geometry is not simplified. [User guide](https://github.com/kevinsullivan0/gridcad/blob/v1.0.2/docs/DESKTOP_MANUAL.md) · [Supported files and limits](https://github.com/kevinsullivan0/gridcad/blob/v1.0.2/docs/RECTANGULAR_SCHEMA.md).
@@ -49,3 +49,4 @@ The release includes the deterministic Python core, command-line tools, examples
 The desktop app source is included in this repository. Use the release tag linked above for the exact published version. Earlier releases remain available. [Source layout and testing](docs/DEVELOPMENT.md) explain the maintained desktop/core and where to find the retired browser prototype.
 
 GridCAD's original code is MIT licensed, copyright 2026 Kevin Sullivan. Dependencies retain their own licenses. Private inputs and vendor software are not bundled.
+

@@ -24,6 +24,8 @@ from gridcad_operator import operator as op
 
 VERSION = '1.0.2'
 PROFILE = 'rectangular-2170-mesh-review-v1'
+PROFILE_2190 = 'rectangular-2190-identity-mesh-review-v1'
+NO_LABELS = '__gridcad_no_labels__'
 TOLERANCE = 0.0001  # mm, fixed; never enlarged to make an input fit.
 MAX_PROJECT_BYTES = 2 * 1024**3
 MAX_UNIQUE_TRIANGLES = 8_000_000
@@ -253,7 +255,8 @@ def _load_project_snapshot(path):
         op.fail('Supported projects contain 1–10,000 bodies.')
     # Preserve every original gate. Common compose storage is admitted only by
     # the reviewed material writer; it is never composed into displayed geometry.
-    op.placement(document, nodes, bodies, op.REVIEWED_ID_PROFILE)
+    placement_profile = op.reviewed_id_profile(document)
+    op.placement(document, nodes, bodies, placement_profile)
     groups = {}
     for oid in sorted(leaves):
         groups.setdefault(nodes[oid].get('name', ''), []).append(oid)
@@ -319,9 +322,15 @@ def _load_project_snapshot(path):
                             'center': [(bounds[0][k] + bounds[1][k]) / 2 for k in range(3)],
                             'mesh_sha256': mesh['sha256'],
                             'top': top}
+    # Flat, individually named tiles have no repeated-name sample group.
+    # Discover a lattice only when all leaves independently pass the same
+    # footprint checks; expose explicit corner crops, never infer a border.
+    if placement_profile == op.REVIEWED_ID_PROFILE_2190 and len(groups) == len(leaves):
+        _add_flat_grid_choices(groups, containers, records, bodies)
     return {'path': str(path), 'sha256': op.digest(path), 'document': document,
             'nodes': nodes, 'leaves': leaves, 'bodies': bodies, 'groups': groups,
-            'containers': containers, 'records': records, 'profile': PROFILE,
+            'containers': containers, 'records': records,
+            'profile': PROFILE_2190 if placement_profile == op.REVIEWED_ID_PROFILE_2190 else PROFILE,
             'preview_resources': {'unique_triangles': total_triangles,
                                   'instance_triangles': instance_triangles,
                                   'shared_top_bytes': sum(len(mesh['top']) * mesh['top'].itemsize for mesh in cache.values()),
@@ -434,6 +443,36 @@ def _shape_grid(records, bodies):
             raise geometry_error
 
 
+def _add_flat_grid_choices(groups, containers, records, bodies):
+    try:
+        axes, ranks, basis = _shape_grid(list(records.values()), bodies)
+    except op.ValidationError:
+        return
+    # Do not infer groups via anchors: this option is for independently
+    # established complete footprint-centre grids of uniquely named bodies.
+    if basis != 'mesh-footprint-centers':
+        return
+    width, height = map(len, axes)
+    if min(width, height) < 2:
+        return
+    def add(name, ids):
+        if name in groups:
+            return
+        groups[name] = sorted(ids)
+    add(f'Geometry grid: full ({height} x {width})', ranks)
+    if min(width, height) >= 3:
+        for top in (True, False):
+            for left in (True, False):
+                name = (f"Geometry grid: exclude {'top' if top else 'bottom'} row + "
+                        f"{'left' if left else 'right'} column ({height-1} x {width-1})")
+                excluded_x = 0 if left else width - 1
+                excluded_y = height - 1 if top else 0
+                add(name, [oid for oid, (x, y) in ranks.items()
+                           if x != excluded_x and y != excluded_y])
+    if NO_LABELS not in containers and NO_LABELS not in records:
+        containers[NO_LABELS] = {'name': 'No labels — preserve every unselected body', 'leaves': set()}
+
+
 def reference_material_info(project, reference):
     """Read-only, validated description for a visible reference-object selector."""
     material = op.native_reference_material(project['nodes'], project['bodies'], project['leaves'], reference)
@@ -458,13 +497,17 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
         op.fail('Sample and label selections overlap. Choose the label-only container.')
     records = [project['records'][oid] for oid in samples]
     axes, grid_ranks, grid_basis = _shape_grid(records, project['bodies'])
-    # Independently stored occurrence positions corroborate relative geometry:
-    # observed profile quarter-turn maps occurrence +Y to tray +X and +X to -Y.
+    # Independently stored occurrence positions corroborate relative placement
+    # in the exact admitted storage profile; embedded geometry supplies centres.
+    placement_profile = op.reviewed_id_profile(project['document'])
     first = samples[0]
     n0 = project['nodes'][first]['transform']; b0 = project['bodies'][first]['transform']
     for oid in samples:
         n = project['nodes'][oid]['transform']; b = project['bodies'][oid]['transform']
-        if abs(float(n[7]-n0[7]) - float(b[3]-b0[3])*1000) > TOLERANCE or abs(float(n[3]-n0[3]) + float(b[7]-b0[7])*1000) > TOLERANCE:
+        dx, dy = float(n[3]-n0[3]), float(n[7]-n0[7])
+        if placement_profile != op.REVIEWED_ID_PROFILE_2190:
+            dx, dy = dy, -dx
+        if abs(dx - float(b[3]-b0[3])*1000) > TOLERANCE or abs(dy - float(b[7]-b0[7])*1000) > TOLERANCE:
             op.fail('Occurrence positions do not corroborate the observed tray/mesh lattice convention.')
     ra, rd, ca, cd = ORIENTATIONS[orientation]
     h, w = shape[::-1] if transpose else shape
@@ -480,8 +523,8 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
         positions[row, col] = r['id']
     nodes, bodies = project['nodes'], project['bodies']
     plan = {'plan_version': 1, 'archive_sha256': project['sha256'],
-            'workbook_sha256': op.digest(workbook_path), 'source_version': copy.deepcopy(op.SOURCE_VERSION),
-            'placement_profile': op.REVIEWED_ID_PROFILE, 'material_profile': op.MATERIAL_PROFILE,
+            'workbook_sha256': op.digest(workbook_path), 'source_version': copy.deepcopy(project['document']['version']),
+            'placement_profile': placement_profile, 'material_profile': op.MATERIAL_PROFILE,
             'allow_unverified_material_profile': True,
             'review': {'geometry_and_labels_confirmed': False, 'evidence': ''},
             'sheet': sheet, 'range': selected_range.upper(),
@@ -528,7 +571,7 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
         plan['labels'].append(entry)
     label_info['conflict_count'] = len(label_info['conflicts'])
     return {'plan': plan, 'mapping': mapping, 'orientation': orientation, 'transpose': transpose,
-            'profile': PROFILE, 'shape': shape, 'grid_basis': grid_basis, 'label_ids': sorted(labels),
+            'profile': project['profile'], 'shape': shape, 'grid_basis': grid_basis, 'label_ids': sorted(labels),
             'preserved_count': len(plan['preserve_occurrence_ids']), 'label_material': label_info}
 
 
@@ -537,7 +580,7 @@ def confirm(proposal, evidence):
         op.fail('Record the corner/interior label checks used to confirm this mapping.')
     plan = copy.deepcopy(proposal['plan'])
     plan['review'] = {'geometry_and_labels_confirmed': True,
-        'evidence': (f"{PROFILE}; mesh-derived relative XY, occurrence corroboration; "
+        'evidence': (f"{proposal['profile']}; mesh-derived relative XY, occurrence corroboration; "
                      f"orientation={proposal['orientation']}; transpose={proposal['transpose']}; grid_basis={proposal.get('grid_basis','mesh-footprint-centers')}. "
                      'Expected percentages are worksheet-derived requests, not OCR or independent label transcription. '
                      'Preview may sample top-surface triangles; it is not proof of label correspondence. User confirms physical labels/corners from sufficient geometry or source/native inspection: ' + evidence.strip())}
@@ -560,7 +603,7 @@ def candidate_plan(proposal):
     plan['review'] = {
         'mode': 'desktop_unverified_candidate',
         'geometry_and_labels_confirmed': False,
-        'evidence': (f"{PROFILE}; worksheet-derived mapping; "
+        'evidence': (f"{proposal['profile']}; worksheet-derived mapping; "
                      f"orientation={proposal['orientation']}; transpose={proposal['transpose']}. "
                      'Physical label correspondence has not been independently verified. '
                      'Save requested for a separate candidate; native validation remains required.'),
@@ -639,3 +682,4 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
                 audit.pop('report_path', None)
                 audit['report_warning'] = 'The PRINT was saved, but its optional report could not be saved. No existing file was replaced.'
     return audit
+

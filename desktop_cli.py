@@ -18,6 +18,7 @@ def main():
         c.add_argument('--samples',required=True);c.add_argument('--labels',required=True,help='Exact unique label-container name')
         c.add_argument('--orientation',required=True,choices=list(core.ORIENTATIONS));c.add_argument('--transpose',action='store_true')
         c.add_argument('--confirm-current-formula-caches',action='store_true')
+        c.add_argument('--approve-bounded-rounding',action='store_true',help='Allow audited rounding when each changed channel differs by at most 1e-10 percentage points')
         c.add_argument('--label-mode',choices=['black','reference'],default='black')
         c.add_argument('--label-reference',help='Exact reference leaf ID from inspect; its material must remain unchanged')
         c.add_argument('--confirm-label-replacement',action='store_true',help='Explicitly approve replacing existing intentional label assignments after review')
@@ -42,7 +43,7 @@ def main():
             result=core.propose(project,a.workbook,book,a.sheet,a.selected_range,a.samples,labels[0],a.orientation,
                                 transpose=a.transpose,cache_confirmed=a.confirm_current_formula_caches,
                                 label_mode=a.label_mode,label_reference=a.label_reference,
-                                confirm_label_replacement=a.confirm_label_replacement)
+                                confirm_label_replacement=a.confirm_label_replacement,numeric_policy=core.op.ROUNDING_POLICY if a.approve_bounded_rounding else 'exact',offer_rounding=True)
             if a.command=='convert':result=core.save(a.project,a.workbook,result,a.out_dir,a.review_notes)
         print(core.op.report_json(result));return 0
     except (core.op.ValidationError,OSError,ValueError,KeyError) as exc:
@@ -52,3 +53,4 @@ def main():
 
 
 if __name__=='__main__':raise SystemExit(main())
+

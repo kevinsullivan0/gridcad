@@ -1,7 +1,7 @@
 """Read-only inspection and explicit-plan conversion for one reviewed source profile.
 
 Never interprets occurrenceScaling as a replacement for stored geometry, never
-guesses glyph text, never normalizes percentages, and never claims print readiness.
+guesses glyph text, never silently adjusts percentages, and never claims print readiness.
 """
 import argparse
 import copy
@@ -13,7 +13,7 @@ import re
 import shutil
 import stat
 import tempfile
-from decimal import Decimal as D
+from decimal import Decimal as D, localcontext, ROUND_HALF_EVEN
 import xml.etree.ElementTree as ET
 from xml.parsers import expat
 import zipfile
@@ -322,6 +322,51 @@ def recipe(value):
     return validate_recipe([t.strip() for t in tokens])
 
 
+# Exact remains the default. This narrowly bounded policy is a separate user
+# decision, not a general sum tolerance or a normalization of arbitrary ratios.
+ROUNDING_POLICY = 'approved-10dp-bounded-v1'
+ROUNDING_LIMIT = D('0.0000000001')
+ROUNDING_TOTAL_LIMIT = D('0.000000000001')
+
+
+def checked_recipe(value, policy='exact', provider=None):
+    """Return (exact serialized recipe, optional original/adjusted audit)."""
+    if policy not in ('exact', ROUNDING_POLICY):
+        fail('Unknown numeric recipe policy.')
+    provider = provider or EcoFlexMaterialProvider()
+    try:
+        result = recipe(value)
+        provider.sample(result)
+        return result, None
+    except ValidationError as original:
+        if policy == 'exact':
+            raise
+        if not isinstance(value, str):
+            raise original
+        tokens = [t.strip() for t in value.split('/')]
+        if len(tokens) != 6 or any(not re.fullmatch(r'[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)', t) for t in tokens):
+            raise original
+        # Validate all six values and their total BEFORE rounding; never admit
+        # missing, out-of-range, or materially inconsistent values.
+        try:
+            near = validate_recipe(tokens, tolerance=ROUNDING_TOTAL_LIMIT)
+            values = [D(near['channels'][c]) for c in CHANNELS]
+            with localcontext() as ctx:
+                ctx.prec = 200
+                adjusted = [v.quantize(ROUNDING_LIMIT, rounding=ROUND_HALF_EVEN) for v in values]
+                largest = max(range(6), key=lambda i: adjusted[i])
+                adjusted[largest] += D(100) - sum(adjusted)
+                delta = max(abs(a-b) for a,b in zip(values, adjusted))
+                if delta > ROUNDING_LIMIT or any((a == 0) != (b == 0) for a,b in zip(values, adjusted)):
+                    raise original
+            result = validate_recipe([format(v, 'f') for v in adjusted])
+            provider.sample(result)
+        except (ValidationError, ArithmeticError):
+            raise original
+        return result, {'original': value,
+                        'adjusted': '/'.join(result['channels'][c] for c in CHANNELS),
+                        'max_channel_delta': str(delta)}
+
 def black(material):
     meta = material.get('metadata', {})
     return (material.get('name') == material.get('vendorMaterialId') == 'VEcoFlxBlk'
@@ -515,6 +560,8 @@ def mapping_digest(plan):
                   for s in sorted(plan['labels'], key=lambda s:s['occurrence_id'])],
         'preserve_occurrence_ids':sorted(plan['preserve_occurrence_ids']),
     }
+    if 'numeric_policy' in plan:
+        binding['numeric_policy'] = plan['numeric_policy']
     # Preserve historical black-plan digests, but bind every new reference
     # policy decision to review, not merely the target membership.
     if any(s.get('action') in ('copy_native_reference','preserve_reference_material') for s in plan['labels']):
@@ -528,7 +575,7 @@ def mapping_digest(plan):
 def prepare(project, xlsx, plan):
     keys(plan, ('plan_version','archive_sha256','workbook_sha256','source_version','placement_profile',
                 'material_profile','allow_unverified_material_profile','review','sheet','range',
-                'formula_cache_policy','expected_counts','samples','labels','preserve_occurrence_ids'), ('axes',))
+                'formula_cache_policy','expected_counts','samples','labels','preserve_occurrence_ids'), ('axes','numeric_policy'))
     if plan['plan_version'] != 1 or type(plan['plan_version']) is not int: fail('Unknown plan version.')
     if plan['archive_sha256'] != digest(project) or plan['workbook_sha256'] != digest(xlsx): fail('Source hash differs from reviewed plan.')
     if plan['placement_profile'] not in (PLACEMENT_PROFILE, *REVIEWED_ID_PROFILES) or plan['material_profile'] != MATERIAL_PROFILE: fail('Unknown explicit profile.')
@@ -552,6 +599,8 @@ def prepare(project, xlsx, plan):
     if plan['formula_cache_policy'] not in ('reject', 'confirmed_current_cache', 'saved_cache'): fail('Unknown formula cache policy.')
     if plan['formula_cache_policy'] == 'saved_cache' and not candidate_only:
         fail('Saved formula results without a freshness attestation are allowed only for unverified desktop candidates. Reviewed plans require confirmed current caches or values only.')
+    numeric_policy = plan.get('numeric_policy','exact')
+    if numeric_policy not in ('exact', ROUNDING_POLICY): fail('Unknown numeric recipe policy.')
     doc = project_document(project)
     if doc['version'] != plan['source_version']: fail('Source version changed.')
     original = copy.deepcopy(doc)
@@ -609,7 +658,7 @@ def prepare(project, xlsx, plan):
         stored = sheet.get(entry['cell'])
         if not stored or stored['value'] is None or stored['type'] == 'e': fail('Missing cache/value or worksheet error.')
         if stored['formula'] and plan['formula_cache_policy'] not in ('confirmed_current_cache', 'saved_cache'): fail('Formula needs confirmed current calculation cache or values-only copy.')
-        requested = recipe(stored['value'])
+        requested, numeric_adjustment = checked_recipe(stored['value'], numeric_policy, provider)
         independent = validate_recipe(entry['expected_percentages'])
         if any(D(requested['channels'][c]) != D(independent['channels'][c]) for c in CHANNELS):
             fail('Worksheet disagrees with independently expected label-derived recipe.')
@@ -627,7 +676,8 @@ def prepare(project, xlsx, plan):
                 fail('Existing mixer recipe/appearance conflicts with requested state.')
         else: fail('Unknown sample action; no conflict overwrite action is provided.')
         prepared.append({'role':'sample', 'cell':entry['cell'], 'occurrence_id':oid,
-                         'tray_body_id':body['id'], 'recipe':requested, 'action':action})
+                         'tray_body_id':body['id'], 'recipe':requested, 'action':action,
+                         **({'numeric_adjustment':numeric_adjustment} if numeric_adjustment else {})})
     if len(uniform) > 1: fail('Heterogeneous color-picker assignments need explicit external resolution.')
     # Preparation does not mutate the source document. Validate each reference
     # once per call, retaining per-label checks and independent returned copies.
@@ -847,6 +897,11 @@ def apply(project, xlsx, plan, out_dir):
                  'physical_mapping_automatically_verified':False,
                  'physical_mapping_reviewed':plan['review']['geometry_and_labels_confirmed'],
                  'review_mode':plan['review'].get('mode','explicit_review')}
+        adjustments = [{'cell':item['cell'], **item['numeric_adjustment']} for item in assignments if 'numeric_adjustment' in item]
+        audit['numeric_policy'] = plan.get('numeric_policy','exact')
+        audit['numeric_adjustments'] = adjustments
+        audit['numeric_adjusted_count'] = len(adjustments)
+        audit['numeric_max_channel_delta'] = str(max((D(item['max_channel_delta']) for item in adjustments), default=D(0)))
         manifest = [{k:v for k,v in item.items() if k!='reference_material'} for item in assignments]
         (temp/'audit.json').write_text(report_json(audit))
         (temp/'assignments.json').write_text(report_json(manifest))

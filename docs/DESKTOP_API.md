@@ -94,3 +94,7 @@ The reference must be a consistent saved PolyJet EcoFlex direct material (C/M/Y/
 ## Desktop saved formula results
 
 The desktop uses `cache_policy="saved"` when reading a selection or proposing a mapping. It reads existing saved results only and records `formula_cache_policy="saved_cache"`, with `formula_results_recalculated=false` in its audit. Missing/error results still fail. This policy is limited to unverified desktop candidates; it does not satisfy the reviewed operator/CLI freshness confirmation. Existing `cache_confirmed=True` and CLI confirmation behavior is unchanged.
+
+## Explicit bounded decimal rounding
+
+The CLI defaults to exact validation. If the selected rectangle qualifies for bounded precision rounding, it reports the number of affected cells and maximum per-channel error. Pass `--approve-bounded-rounding` to explicitly consent. The Python API accepts `numeric_policy=core.op.ROUNDING_POLICY`; read_rectangle/propose with `offer_rounding=True` and exact policy raise `core.RoundingAvailable` only when the full selected rectangle is eligible. The plan binds the policy to the original workbook SHA and the mapping digest; apply independently recomputes adjustments and records original/adjusted text and maximum delta.

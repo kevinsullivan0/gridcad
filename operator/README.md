@@ -85,3 +85,6 @@ python3 -m unittest discover -s tests -v
 
 Choose fresh temporary names. The invented fixtures are mathematical contract tests, not native GrabCAD outputs and never print files. They include a shared synthetic black material with extra metadata and an unrelated nonempty identity map to test preservation. No actual workbook, project, glyph render, identity-bearing private plan, or private path is included in this package. See `PROVENANCE.md` and `REVIEW.md`.
 
+## Audited numeric fallback
+
+Exact decimal and binary64 validation remains the default. A plan may explicitly declare `"numeric_policy":"approved-10dp-bounded-v1"` for tiny precision discrepancies. The writer recomputes the approved adjustment from the unchanged source workbook, enforces a 1e-10 percentage point maximum per-channel error, preserves zero/nonzero channels, checks the exact final total and records each change. No arbitrary normalization is allowed.

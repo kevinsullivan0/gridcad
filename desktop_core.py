@@ -57,13 +57,20 @@ def read_workbook(path):
     return result
 
 
-def read_rectangle(book, sheet, selected_range, *, cache_confirmed=False, cache_policy="reject"):
+class RoundingAvailable(op.ValidationError):
+    def __init__(self, count, max_delta):
+        self.count, self.max_delta = count, max_delta
+        super().__init__(f'{count} recipes need explicitly approved rounding; the maximum change is {max_delta} percentage points (limit 1e-10).')
+
+
+def read_rectangle(book, sheet, selected_range, *, cache_confirmed=False, cache_policy="reject", numeric_policy="exact", offer_rounding=False):
     if cache_policy not in ("reject", "saved"):
         op.fail("Unknown saved-formula result policy.")
     lo, hi = op.rectangle(selected_range.upper())
     if sheet not in book:
         op.fail('Choose an existing worksheet.')
     cells = []
+    adjustments = []
     provider = None
     for row in range(lo[0], hi[0] + 1):
         for col in range(lo[1], hi[1] + 1):
@@ -74,14 +81,18 @@ def read_rectangle(book, sheet, selected_range, *, cache_confirmed=False, cache_
             if value['formula'] and not cache_confirmed and cache_policy != 'saved':
                 op.fail(sheet + '!' + addr + ': formula uses a saved result. Recalculate in Excel, save, and confirm the cache, or use values only.')
             try:
-                recipe = op.recipe(value['value'])
                 if provider is None:
                     provider = op.EcoFlexMaterialProvider()
-                provider.sample(recipe)  # Keep per-cell precision and source-integrity checks.
+                recipe, adjustment = op.checked_recipe(value['value'], op.ROUNDING_POLICY if offer_rounding and numeric_policy == 'exact' else numeric_policy, provider)
+                if adjustment:
+                    adjustments.append(adjustment)
             except op.ValidationError as exc:
                 op.fail(sheet + '!' + addr + ': ' + str(exc) + ' Put one sample recipe in each cell: C / M / Y / K / W / T percentages, for example 20 / 0 / 0 / 0 / 30 / 50.')
             cells.append({'cell': addr, 'row': row - lo[0], 'column': col - lo[1],
-                          'percentages': [recipe['channels'][c] for c in op.CHANNELS]})
+                          'percentages': [recipe['channels'][c] for c in op.CHANNELS],
+                          **({'numeric_adjustment':adjustment} if adjustment else {})})
+    if adjustments and numeric_policy == 'exact':
+        raise RoundingAvailable(len(adjustments), max(op.D(x['max_channel_delta']) for x in adjustments))
     return cells, (hi[0] - lo[0] + 1, hi[1] - lo[1] + 1)
 
 
@@ -90,7 +101,7 @@ def suggest_range(cells):
     recipes = set()
     for addr, value in cells.items():
         try:
-            op.recipe(value['value'])
+            op.checked_recipe(value['value'], op.ROUNDING_POLICY)
             recipes.add(op.cell_position(addr))
         except (op.ValidationError, TypeError):
             pass
@@ -483,10 +494,10 @@ def reference_material_info(project, reference):
 
 def propose(project, workbook_path, book, sheet, selected_range, sample_name,
             label_container, orientation, *, transpose=False, cache_confirmed=False,
-            label_mode="black", label_reference=None, confirm_label_replacement=False, cache_policy="reject"):
+            label_mode="black", label_reference=None, confirm_label_replacement=False, cache_policy="reject", numeric_policy="exact", offer_rounding=False):
     if orientation not in ORIENTATIONS:
         op.fail('Choose how worksheet rows and columns run across the geometry preview.')
-    cells, shape = read_rectangle(book, sheet, selected_range, cache_confirmed=cache_confirmed, cache_policy=cache_policy)
+    cells, shape = read_rectangle(book, sheet, selected_range, cache_confirmed=cache_confirmed, cache_policy=cache_policy, numeric_policy=numeric_policy, offer_rounding=offer_rounding)
     samples = project['groups'].get(sample_name, [])
     if len(samples) != len(cells):
         op.fail(f'{sheet}!{selected_range}: {len(cells)} cells selected, but sample group {sample_name!r} has {len(samples)} sample bodies. Select {len(samples)} recipe cells or choose a matching sample group.')
@@ -532,6 +543,8 @@ def propose(project, workbook_path, book, sheet, selected_range, sample_name,
             'expected_counts': {'samples': len(samples), 'labels': len(labels)},
             'samples': [], 'labels': [],
             'preserve_occurrence_ids': sorted(project['leaves'] - set(samples) - labels)}
+    if numeric_policy != 'exact':
+        plan['numeric_policy'] = numeric_policy
     mapping = []
     for cell in cells:
         rc = (cell['column'], cell['row']) if transpose else (cell['row'], cell['column'])

@@ -7,7 +7,7 @@ import re
 import tempfile
 import traceback
 
-VERSION='1.0.2'
+VERSION='1.0.3'
 SOURCE_URL='https://github.com/kevinsullivan0/gridcad/tree/v'+VERSION
 
 @dataclass

@@ -1,3 +1,12 @@
+# GridCAD 1.0.3
+
+- Added a separately validated GrabCAD Print 1.119.12.5293 profile (Print 2191 / providers 2190) for supported identity-placement projects. Existing version, unit, feature, transform, geometry, identity and material safeguards remain; other storage versions are not automatically admitted.
+- Complete flat rectangular tile grids can be selected by geometry, with explicit corner crops and a preserve-unselected choice. Unselected original materials, all existing identities and geometry stay unchanged.
+- Exact recipe validation is still the default. If a feasible adjustment exists, GridCAD shows the number of affected recipes, actual maximum per-channel error in percentage points and worst-case original/proposed example. The user decides whether to accept that maximum; there is no fixed tolerance. The writer independently recomputes and checks the approved maximum, exact final totals, unchanged zero channels, and records every adjustment. Adjusted named PRINT exports require a neighboring audit report. The workbook is never changed.
+- Windows installer, recovery and offline launch protections remain. Private sources are never bundled. File-level checks do not certify native GrabCAD open/recompose/save or printer acceptance; outputs remain `print_ready=false`.
+
+## Earlier releases
+
 # GridCAD 1.0.2
 
 The app shows selected worksheet cells against expected samples before matching, identifies missing choices at their fields and keeps corrections recoverable. Recipe guidance states one cell per sample in C/M/Y/K/W/T order; malformed values name the worksheet and cell. Formula results are read from the saved workbook without a blanket recalculation checkbox or a false freshness claim.

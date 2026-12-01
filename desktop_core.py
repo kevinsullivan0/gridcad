@@ -22,7 +22,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parent / 'operator'))
 from gridcad_operator import operator as op
 
-VERSION = '1.0.2'
+VERSION = '1.0.3'
 PROFILE = 'rectangular-2170-mesh-review-v1'
 PROFILE_2190 = 'rectangular-2190-identity-mesh-review-v1'
 NO_LABELS = '__gridcad_no_labels__'

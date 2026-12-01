@@ -1,6 +1,6 @@
 param([switch]$Source, [switch]$NoShortcut)
 $ErrorActionPreference = 'Stop'
-$Version = '1.0.2'
+$Version = '1.0.3'
 $held = $false
 $mutex = $null
 $log = $null

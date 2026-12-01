@@ -27,7 +27,7 @@ python -m unittest discover -s operator/tests -v
 
 The portable CLI itself uses the standard library; those additional packages are test/GUI dependencies. On macOS/Linux, use `python3` if that is the interpreter's command. Native package/UI acceptance runs in the Windows workflow on pushes to `main` and pull requests into it. The exact-built-artifact contract is skipped locally unless its distribution ZIP is supplied; a local pass is not a Windows/GrabCAD acceptance claim.
 
-Changes should use short-lived branches and a pull request into `main`, not a permanent competing app branch. Keep releases immutable. The completed version-specific publication workflow has been retired. `tools/publish_approved_release.py` and `.github/release-approved.json` retain the historical hash-bound 1.0.1 recipe for inspection; the script refuses an existing tag. They are not a generic automatic publisher. A new release requires a new explicit version/approval record and exact passing artifact.
+Changes should use short-lived branches and a pull request into `main`, not a permanent competing app branch. Keep releases immutable. The version-specific publication workflow runs only on a main-branch change to `.github/release-approved.json`. The publisher refuses an existing tag and requires a passing Windows run at the exact main source revision, the complete asset set, SHA256 hashes, and passing acceptance evidence. A version bump alone does not authorize publication; the preceding approval record is left unchanged until the new artifact is verified.
 
 ## Retired browser prototype
 

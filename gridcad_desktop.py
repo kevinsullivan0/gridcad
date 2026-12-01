@@ -688,7 +688,7 @@ class App:
         panel=tk.Toplevel(self.root);self.diagnostics_panel=panel
         panel.title('GridCAD diagnostics');panel.geometry('600x280');panel.transient(self.root)
         frame=ttk.Frame(panel,padding=16);frame.pack(fill='both',expand=True)
-        ttk.Label(frame,text='A conversion report records file checks, material changes and remaining limits. It is useful for troubleshooting, not required for normal use. It stays on this computer unless you share it.',wraplength=550).pack(anchor='w',pady=(0,12))
+        ttk.Label(frame,text='A conversion report records file checks, material changes and remaining limits. It is optional for exact recipes and always saved when rounding is approved. It stays on this computer unless you share it.',wraplength=550).pack(anchor='w',pady=(0,12))
         self.remember('include_report',ttk.Checkbutton(frame,text='Save a conversion report beside my PRINT files',variable=self.include_report)).pack(anchor='w')
         ttk.Label(frame,text='Normal saves create only the named PRINT file. Existing files are never overwritten.',wraplength=550).pack(anchor='w',pady=(12,0))
         self.button(frame,'Close',panel.destroy,'diagnostics_settings_close').pack(side='bottom',anchor='e')
@@ -1291,7 +1291,7 @@ class App:
         if not isinstance(exc, core.RoundingAvailable):
             return False
         if messagebox.askyesno('GridCAD — recipe adjustment available',
-            f"Exact validation failed for {exc.count} recipes. GridCAD can round and balance them to exactly 100%, with a maximum channel change of {exc.max_delta} percentage points. Zero channels are preserved, and the final total will be exactly 100%. The original workbook stays unchanged; the result audit records every adjustment.\n\nLargest change: {exc.worst_cell['cell']}\nOriginal: {exc.worst_cell['original']}\nProposed: {exc.worst_cell['adjusted']}\n\nApprove this maximum error and proceed with the proposed adjustments?",
+            f"Exact validation failed for {exc.count} recipes. GridCAD can round and balance them to exactly 100%, with a maximum channel change of {exc.max_delta} percentage points. Zero channels are preserved, and the final total will be exactly 100%. The original workbook stays unchanged; a required report beside the PRINT records every adjustment.\n\nLargest change: {exc.worst_cell['cell']}\nOriginal: {exc.worst_cell['original']}\nProposed: {exc.worst_cell['adjusted']}\n\nApprove this maximum error and proceed with the proposed adjustments?",
             parent=self.root):
             self._numeric_approval = (self.numeric_approval_key(), str(exc.max_delta))
             self.root.after_idle(retry)
@@ -1582,6 +1582,7 @@ class App:
             self.last_output_directory=Path(out).parent
             self.status.set(f"Saved {audit['changed_count']} material changes. Original geometry and files were preserved. Result: {out}")
             notice=f"{out}\n\nThe saved recipes and original geometry passed the file checks. Open and check the result in GrabCAD before printing."
+            if audit.get('numeric_adjusted_count'):notice+=f"\n\nRecipe adjustment audit: {audit['report_path']}"
             if audit.get('report_warning'):notice+='\n\n'+audit['report_warning']
             self.root.after_idle(lambda:messagebox.showinfo('GridCAD — separate result saved',notice,parent=self.root))
         self.run('Saving a separate result and checking the output…',lambda:core.save_print(project_path,workbook_path,proposal,out,include_report=include_report),done)

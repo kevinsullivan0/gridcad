@@ -19,10 +19,10 @@ The presence of a resin name in a tray is not enough to construct its complete m
 
 ## Diagnostics and help
 
-The app has one short **Help** tab. **Diagnostics** contains an optional conversion-report setting and explains what the report records. A normal save creates only the named PRINT. If an optional report fails, the valid PRINT remains and the app explains the report failure. Error dialogs offer technical details and a local report for a developer or your optional agent; nothing is uploaded automatically.
+The app has one short **Help** tab. **Diagnostics** contains an optional conversion-report setting and explains what the report records. An exact-recipe save normally creates only the named PRINT. Approved recipe adjustments always require the neighboring conversion report. If an optional report fails, the valid PRINT remains and the app explains the report failure. Error dialogs offer technical details and a local report for a developer or your optional agent; nothing is uploaded automatically.
 
 Wait for loading, matching or saving to finish. Large previews may omit detail, as stated on screen; saved geometry is unchanged. If a selected group overlaps the samples or the rectangle has a different shape, correct the indicated choice. Do not guess unclear labels from a simplified preview.
 
 ## Excel decimal discrepancies
 
-If exact validation fails but all recipes in the selected rectangle can be adjusted, GridCAD shows the actual maximum channel error in percentage points, affected count, and a worst-case cell with original and proposed values. Choose Yes only if the displayed maximum is acceptable; otherwise correct the workbook and retry. There is no preset tolerance. The original workbook is never changed, final totals are exactly 100%, zero channels are preserved, and adjustment details are saved in the audit.
+If exact validation fails but all recipes in the selected rectangle can be adjusted, GridCAD shows the actual maximum channel error in percentage points, affected count, and a worst-case cell with original and proposed values. Choose Yes only if the displayed maximum is acceptable; otherwise correct the workbook and retry. There is no preset tolerance. The original workbook is never changed, final totals are exactly 100%, zero channels are preserved, and adjustment details are saved in a mandatory neighboring report.

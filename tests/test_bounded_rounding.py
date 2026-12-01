@@ -1,5 +1,7 @@
 """Synthetic precision-fallback tests; no native project data."""
 import copy
+import json
+from unittest import mock
 from decimal import Decimal as D
 from pathlib import Path
 import sys
@@ -84,3 +86,22 @@ class BoundedRoundingTests(unittest.TestCase):
             nodes,_,_=op.index(saved)
             mapping=proposal['mapping'][0]
             self.assertTrue(op.matches_mixer(nodes[mapping['id']]['material'],op.validate_recipe(mapping['percentages'])))
+
+            # A normal named desktop save must retain every adjustment even
+            # when the optional report preference is off.
+            output = root/'adjusted.PRINT'
+            named = core.save_print(project,book,proposal,output)
+            report = output.with_suffix('.gridcad-report.json')
+            self.assertTrue(output.exists())
+            self.assertEqual(json.loads(report.read_text()),named)
+            self.assertEqual(named['numeric_adjustments'],audit['numeric_adjustments'])
+            blocked = root/'blocked.PRINT'
+            link = core.os.link
+            def fail_report(source,target,*args,**kwargs):
+                if str(target).endswith('.gridcad-report.json'):
+                    raise PermissionError('report unavailable')
+                return link(source,target,*args,**kwargs)
+            with mock.patch.object(core.os,'link',side_effect=fail_report):
+                with self.assertRaisesRegex(op.ValidationError,'required recipe adjustment audit'):
+                    core.save_print(project,book,proposal,blocked)
+            self.assertFalse(blocked.exists())

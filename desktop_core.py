@@ -636,7 +636,7 @@ def save_candidate(project_path, workbook_path, proposal, output_directory):
 
 
 def save_print(project_path, workbook_path, proposal, output_path, include_report=False):
-    """Publish one named PRINT, optionally its report, after full writer checks.
+    """Publish one named PRINT and its mandatory adjustment audit or optional report.
 
     The advanced evidence bundle is kept private in a temporary directory. No
     existing destination is replaced, including files created during validation.
@@ -661,6 +661,8 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
             current = None
         if current is None or (current.st_dev, current.st_ino) != (parent_identity.st_dev, parent_identity.st_ino):
             op.fail('The destination folder changed during saving. Choose the folder again and use another name.')
+    required_report = proposal['plan'].get('numeric_policy') == op.ROUNDING_POLICY
+    include_report = include_report or required_report
     report = output.with_name(output.stem + '.gridcad-report.json')
     destinations = [output] + ([report] if include_report else [])
     for target in destinations:
@@ -671,6 +673,8 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
         audit = save_candidate(project_path, workbook_path, proposal, stage / 'validated')
         check_folder()
         audit = dict(audit, output_path=str(output))
+        if audit.get('numeric_adjusted_count') and not required_report:
+            op.fail('Adjusted recipes require an explicitly approved numeric policy and saved audit.')
         if include_report:
             audit['report_path'] = str(report)
         candidate = stage / 'validated' / 'candidate_UNVERIFIED.PRINT'
@@ -683,14 +687,27 @@ def save_print(project_path, workbook_path, proposal, output_path, include_repor
                 handle.write('\n'); handle.flush(); os.fsync(handle.fileno())
         check_folder()
         identity = candidate.stat()
-        os.link(candidate, output)
+        if required_report:
+            try:
+                os.link(staged_report, report)
+            except OSError as exc:
+                raise op.ValidationError('The required recipe adjustment audit could not be saved. No PRINT was published; choose a writable folder and new filename.') from exc
+            check_folder()
+            if report.is_symlink() or op.digest(report) != op.digest(staged_report):
+                op.fail('The required recipe adjustment audit changed before saving. No PRINT was published.')
+        try:
+            os.link(candidate, output)
+        except OSError as exc:
+            if required_report:
+                raise op.ValidationError('The adjustment audit was saved but the PRINT could not be published. Choose a new filename; the audit remains unchanged.') from exc
+            raise
         check_folder()
         current = output.lstat()
         if ((current.st_dev, current.st_ino) != (identity.st_dev, identity.st_ino)
                 or not stat.S_ISREG(current.st_mode)
                 or op.digest(output) != audit['output_sha256']):
             op.fail('The saved result did not pass its final preservation check. Do not use this file; choose another name in a private local folder.')
-        if include_report:
+        if include_report and not required_report:
             try:
                 os.link(staged_report, report)
                 check_folder()
